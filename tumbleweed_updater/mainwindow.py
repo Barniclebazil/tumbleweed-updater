@@ -293,6 +293,15 @@ def _day(day) -> str:
     return day.strftime("%d/%m/%Y")
 
 
+def _next_reminder(day) -> str:
+    """Headline and tray tooltip while the check is put off.
+
+    In the words of the buttons that put it off ("Remind me tomorrow"), and
+    true: the scheduled checks still run, and only the reminding waits.
+    """
+    return f"Next reminder on {_day(day)}"
+
+
 def _deferred_sources_text(failed: list[tuple[str, str]]) -> str:
     """The banner while the check is put off: one line, no buttons.
 
@@ -991,7 +1000,7 @@ class MainWindow(QMainWindow):
         """
         day = date.today() + timedelta(days=days)
         self._settings.set_deferred_until(day, reason)
-        self._statusbar(f"Put off until {_day(day)}.")
+        self._statusbar(f"Reminder set for {_day(day)}.")
         self._render()
 
     def _on_remind_tomorrow(self) -> None:
@@ -1233,9 +1242,7 @@ class MainWindow(QMainWindow):
             # was made for this question.
             self._headline.setText(_WAITING_FOR_A_CHOICE)
         elif deferral is not None:
-            self._headline.setText(
-                f"Update check put off until {_day(deferral[0])}"
-            )
+            self._headline.setText(_next_reminder(deferral[0]))
         elif total == 0:
             self._headline.setText("Your system is up to date")
         else:
@@ -1262,7 +1269,7 @@ class MainWindow(QMainWindow):
         if z.error and not z.count:
             return "No list of updates to show."
         if deferral is not None:
-            return "Nothing to show while the check is put off."
+            return "Nothing to show until the next reminder."
         if not self._status.generated:
             return "Not checked yet."
         return "Nothing to install."
@@ -1358,7 +1365,7 @@ class MainWindow(QMainWindow):
         if deferral is not None:
             # The whole point of putting it off: the icon stops looking like
             # there is something to attend to.
-            return TrayState.IDLE, f"Update check put off until {_day(deferral[0])}"
+            return TrayState.IDLE, _next_reminder(deferral[0])
         if total > 0:
             return TrayState.UPDATES, f"{_count(total, 'update')} available"
         return TrayState.IDLE, "Up to date"

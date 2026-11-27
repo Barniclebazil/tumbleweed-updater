@@ -887,7 +887,7 @@ def test_putting_it_off_stores_tomorrow_and_says_so(window):
 
     assert SettingsStore().deferred_until() == date.today() + timedelta(days=1)
     assert SettingsStore().deferred_for() == DEFER_SOURCES
-    assert window._headline.text() == f"Update check put off until {_tomorrow()}"
+    assert window._headline.text() == f"Next reminder on {_tomorrow()}"
 
 
 def test_a_source_can_be_put_off_for_a_week(window):
@@ -896,7 +896,7 @@ def test_a_source_can_be_put_off_for_a_week(window):
 
     assert SettingsStore().deferred_until() == date.today() + timedelta(days=7)
     assert SettingsStore().deferred_for() == DEFER_SOURCES
-    assert window._headline.text() == f"Update check put off until {_in_a_week()}"
+    assert window._headline.text() == f"Next reminder on {_in_a_week()}"
 
 
 def test_putting_it_off_takes_the_tray_back_to_idle(window):
@@ -907,7 +907,7 @@ def test_putting_it_off_takes_the_tray_back_to_idle(window):
 
     state, tooltip = seen[-1]
     assert state is TrayState.IDLE
-    assert tooltip == f"Update check put off until {_tomorrow()}"
+    assert tooltip == f"Next reminder on {_tomorrow()}"
 
 
 def test_the_banner_shrinks_to_one_line_once_it_is_put_off(window):
@@ -962,7 +962,7 @@ def test_a_check_that_still_fails_keeps_it(window):
     _apply(window, packages=_some_packages(42), failed_repos=[("vlc", "VLC")])
 
     assert SettingsStore().deferred_until() is not None
-    assert window._headline.text() == f"Update check put off until {_tomorrow()}"
+    assert window._headline.text() == f"Next reminder on {_tomorrow()}"
 
 
 def test_a_failed_check_is_not_hidden_behind_a_deferral(window):
@@ -1184,9 +1184,9 @@ def test_a_question_that_is_put_off_goes_quiet_but_stays_answerable(window):
     _apply(window, needs_decision=True)
     _defer_for_a_week(window)
 
-    assert window._headline.text() == f"Update check put off until {_in_a_week()}"
+    assert window._headline.text() == f"Next reminder on {_in_a_week()}"
     assert seen[-1] == (
-        TrayState.IDLE, f"Update check put off until {_in_a_week()}"
+        TrayState.IDLE, f"Next reminder on {_in_a_week()}"
     )
     assert window._banner_label.text() == _DEFERRED_QUESTION
     assert not _the_remind_buttons_are_showing(window)
@@ -1202,7 +1202,7 @@ def test_a_check_that_still_has_the_question_keeps_it_put_off(window):
     _apply(window, needs_decision=True)
 
     assert SettingsStore().deferred_for() == DEFER_QUESTION
-    assert window._headline.text() == f"Update check put off until {_in_a_week()}"
+    assert window._headline.text() == f"Next reminder on {_in_a_week()}"
 
 
 def test_a_check_with_packages_lifts_a_put_off_question(window):

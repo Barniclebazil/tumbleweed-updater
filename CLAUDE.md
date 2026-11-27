@@ -388,8 +388,8 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
   `NEEDS_A_DECISION` plus `_PUT_OFF_A_QUESTION`). `deferred_for()` reads a
   config from before reasons existed as `DEFER_SOURCES`, since that was the
   only thing that could be put off; clearing or expiring the date removes both
-  keys. While a deferral is in force the headline reads "Update check put off
-  until dd/mm/yyyy", `_emit_state()` emits `TrayState.IDLE` so the icon stops
+  keys. While a deferral is in force the headline reads "Next reminder on
+  dd/mm/yyyy", `_emit_state()` emits `TrayState.IDLE` so the icon stops
   looking like there is something to attend to, `app._should_notify()` stays
   quiet, and the banner shrinks to one line with no buttons
   (`_deferred_sources_text()`, or `_DEFERRED_QUESTION`). **A question is hidden
