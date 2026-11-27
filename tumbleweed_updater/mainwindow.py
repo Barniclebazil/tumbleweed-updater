@@ -68,6 +68,7 @@ _BANNER_STYLES = {
     # orange is what says something is wrong.
     "warning": """
         #banner { background: #f67400; color: #232629; border-radius: 4px; }
+        #banner QLabel { color: #232629; }
         #banner QPushButton {
             background: rgba(255, 255, 255, 0.28);
             color: #232629;
