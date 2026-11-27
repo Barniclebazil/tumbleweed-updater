@@ -1499,3 +1499,8 @@ def test_the_tray_says_up_to_date_in_the_headline_s_words(window):
 
     assert seen[-1] == (TrayState.IDLE, window._headline.text())
     assert window._headline.text() == "Your system is up to date"
+
+
+def test_the_menu_lists_snapshots_first_and_quit_last(window):
+    texts = [a.text() for a in window._menu_btn.menu().actions() if not a.isSeparator()]
+    assert texts == ["Snapshots…", "Settings…", "About Tumbleweed Updater", "Quit"]

@@ -772,8 +772,10 @@ class MainWindow(QMainWindow):
         self._menu_btn.setMenu(menu)
         # The old menu bar opened with Alt+M; keep that working.
         QShortcut(QKeySequence("Alt+M"), self, activated=self._menu_btn.showMenu)
-        menu.addAction(settings_act)
+        # What you do first, then how the app behaves, then about and quit,
+        # the order KDE apps use.
         menu.addAction(snapshots_act)
+        menu.addAction(settings_act)
         menu.addSeparator()
         menu.addAction(about_act)
         menu.addSeparator()
