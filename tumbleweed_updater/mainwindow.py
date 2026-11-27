@@ -106,11 +106,7 @@ _WAITING_FOR_A_CHOICE = "Updates are waiting for a choice from you"
 # Follows sources.NEEDS_A_DECISION in the banner. That text is shared with
 # sources.py and says nothing about putting the question off, which only the
 # window can do.
-_PUT_OFF_A_QUESTION = (
-    "If you would rather not decide now, choose when to be reminded. If a "
-    "later check finds no decision is needed any more, the updates will be "
-    "shown as usual."
-)
+_PUT_OFF_A_QUESTION = "To decide later, choose when to be reminded."
 # The banner once the question has been put off: one line, no buttons, and the
 # way back to it is the update button, which stays live.
 _DEFERRED_QUESTION = (
@@ -1500,6 +1496,11 @@ class MainWindow(QMainWindow):
             else:
                 parts.append(f"{NEEDS_A_DECISION} {_PUT_OFF_A_QUESTION}")
                 put_off = DEFER_QUESTION
+                # The action that answers the question sits in the banner that
+                # asks it, as well as at the foot of the window. It is the same
+                # action as the window's own button, checks and all.
+                button = _UPDATE_BUTTON_TEXT
+                on_click = self._on_update_clicked
 
         if stuck:
             # A check that worked nothing out while a source was unreachable is

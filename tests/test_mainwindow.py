@@ -646,6 +646,11 @@ def _ready_to_update(win, **kwargs):
 
 def _start_update(win, monkeypatch):
     """Press "Update now" and return the argv of the zypper step."""
+    return _start_update_from(win, monkeypatch, win._btn_update)
+
+
+def _start_update_from(win, monkeypatch, button):
+    """Press *button* and return the argv of the zypper step it started."""
     started = {}
     monkeypatch.setattr(
         type(win._runner), "start", lambda self, steps: started.setdefault(
@@ -657,7 +662,7 @@ def _start_update(win, monkeypatch):
         raise AssertionError("asked the user a question")
 
     monkeypatch.setattr(QMessageBox, "exec", never)
-    win._btn_update.click()
+    button.click()
     steps = started.get("steps")
     return steps[0].argv if steps else None
 
@@ -1153,8 +1158,8 @@ def test_a_question_offers_both_ways_to_put_it_off(window):
     assert window._banner_btn_week.text() == "Remind me in a week"
     # Still plain: nothing is wrong with this computer.
     assert "#f67400" not in window._banner.styleSheet()
-    # The one primary button stays free; the way on is the update button.
-    assert _banner_button(window) == ""
+    # The primary button is the update itself, the way to answer it now.
+    assert _banner_button(window) == "Update now…"
 
 
 def test_a_question_put_off_until_tomorrow_stores_the_reason(window):
@@ -1456,3 +1461,11 @@ def test_nothing_to_list_shows_a_quiet_line_instead_of_an_empty_table(window):
     assert window._empty_text.text() == "Nothing to install."
     _ready_to_update(window)
     assert window._list_stack.currentIndex() == 0
+
+
+def test_the_question_banner_offers_the_update_that_answers_it(window, monkeypatch):
+    _apply(window, needs_decision=True)
+    assert _banner_button(window) == "Update now…"
+    assert window._banner_btn.isEnabled()
+    argv = _start_update_from(window, monkeypatch, window._banner_btn)
+    assert argv is not None and "-y" not in argv

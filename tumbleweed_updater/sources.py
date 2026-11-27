@@ -151,10 +151,8 @@ class UpdateStatus:
 # into the terminal as soon as the update starts. That terminal is the way out,
 # exactly as it would be for someone running "sudo zypper dup" themselves.
 NEEDS_A_DECISION = (
-    "Some updates need a decision from you before they can be installed. "
-    "Press Update now. The terminal below will explain the problem and list "
-    "numbered ways to settle it. Type the number of the one you want and press "
-    "Enter."
+    "Some updates need a decision from you. Press Update now and the terminal "
+    "will list the options: type the number of the one you want and press Enter."
 )
 
 
