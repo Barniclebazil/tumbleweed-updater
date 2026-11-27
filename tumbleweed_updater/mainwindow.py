@@ -130,6 +130,8 @@ _CHECK_FAILED = (
 )
 # The tray tooltip and the headline for the same thing.
 _COULD_NOT_CHECK = "Could not check for updates"
+# Likewise for nothing to do: the tray once said "Up to date" here.
+_UP_TO_DATE = "Your system is up to date"
 
 
 def _count(n: int, singular: str, plural: str | None = None) -> str:
@@ -1244,7 +1246,7 @@ class MainWindow(QMainWindow):
         elif deferral is not None:
             self._headline.setText(_next_reminder(deferral[0]))
         elif total == 0:
-            self._headline.setText("Your system is up to date")
+            self._headline.setText(_UP_TO_DATE)
         else:
             self._headline.setText(f"{_count(total, 'update')} available")
         self._render_banner(z, total, deferral)
@@ -1368,7 +1370,7 @@ class MainWindow(QMainWindow):
             return TrayState.IDLE, _next_reminder(deferral[0])
         if total > 0:
             return TrayState.UPDATES, f"{_count(total, 'update')} available"
-        return TrayState.IDLE, "Up to date"
+        return TrayState.IDLE, _UP_TO_DATE
 
     # -- ui state helpers ------------------------------------------------- #
 

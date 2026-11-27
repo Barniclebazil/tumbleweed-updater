@@ -1489,3 +1489,12 @@ def test_the_list_steps_aside_while_an_update_runs(window):
     assert not window._splitter.widget(0).isVisibleTo(window._splitter)
     window._set_running(False)
     assert window._splitter.widget(0).isVisibleTo(window._splitter)
+
+
+def test_the_tray_says_up_to_date_in_the_headline_s_words(window):
+    seen = []
+    window.stateChanged.connect(lambda state, tip: seen.append((state, tip)))
+    _apply(window, packages=[])
+
+    assert seen[-1] == (TrayState.IDLE, window._headline.text())
+    assert window._headline.text() == "Your system is up to date"

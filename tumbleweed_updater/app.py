@@ -259,7 +259,8 @@ class Application:
         ):
             self.tray.showMessage(
                 APP_NAME,
-                f"{total} update{'' if total == 1 else 's'} available.",
+                # No full stop, so it reads exactly as the window's headline.
+                f"{total} update{'' if total == 1 else 's'} available",
                 QSystemTrayIcon.Information,
                 8000,
             )
