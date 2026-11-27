@@ -101,9 +101,13 @@ def test_empty_input():
 
 def test_human_bytes():
     assert human_bytes(0) == "0 B"
-    assert human_bytes(2048) == "2.0 KiB"
-    assert human_bytes(-2048) == "-2.0 KiB"
-    assert human_bytes(123456789).endswith("MiB")
+    assert human_bytes(999) == "999 B"
+    assert human_bytes(2048) == "2 kB"
+    assert human_bytes(-2048) == "-2 kB"
+    assert human_bytes(412_000_000) == "412 MB"
+    assert human_bytes(999_600) == "1 MB"
+    assert human_bytes(1_234_000_000) == "1.2 GB"
+    assert human_bytes(999_960_000_000) == "1.0 TB"
 
 
 def test_check_zypper_sets_locked_on_exit_code_7(monkeypatch):
