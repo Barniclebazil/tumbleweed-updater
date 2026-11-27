@@ -367,7 +367,7 @@ def _as_bool(value: object) -> bool:
 
 
 def appearance_from_prefs(p: Prefs) -> Appearance:
-    """What the terminal and the update list should look like.
+    """What the terminal should look like.
 
     Konsole is read afresh on every call, so a change made in Konsole shows
     up the next time this is asked (mainwindow.py asks when Konsole's files

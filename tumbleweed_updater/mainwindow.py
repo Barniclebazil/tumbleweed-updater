@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 from functools import partial
 
 from PySide6.QtCore import QFileSystemWatcher, QProcess, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QPalette
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -43,7 +43,7 @@ from .snapshotsdialog import SnapshotsDialog
 from .sources import NEEDS_A_DECISION, Action, UpdateStatus, human_bytes
 from .statusfile import read as read_status
 from .termthemes import KONSOLE, Appearance
-from .terminal import TerminalWidget, build_terminal_font
+from .terminal import TerminalWidget
 from .tray import TrayState
 from .workers import FlatpakChecker, LockWaiter
 
@@ -511,7 +511,6 @@ class MainWindow(QMainWindow):
 
         self._appearance = appearance_from_prefs(self._settings.load())
         a = self._appearance
-        self._apply_list_appearance(a)
 
         self._terminal_box = QWidget()
         tb_l = QVBoxLayout(self._terminal_box)
@@ -777,7 +776,12 @@ class MainWindow(QMainWindow):
         self._render()
 
     def _apply_appearance(self, a: Appearance) -> None:
-        """Style the terminal and the update list from one Appearance."""
+        """Style the terminal from one Appearance.
+
+        Only the terminal. The update list follows the system theme like the
+        rest of the window: copying the terminal's colours into it put a dark
+        purple block in the middle of a light window.
+        """
         self._appearance = a
         self._terminal.apply_appearance(
             font_family=a.font_family,
@@ -786,7 +790,6 @@ class MainWindow(QMainWindow):
             fg=a.fg,
             colours=a.colours,
         )
-        self._apply_list_appearance(a)
 
     def _watch_konsole(self, prefs) -> None:
         """Watch Konsole's folders only while the terminal copies Konsole."""
@@ -806,18 +809,6 @@ class MainWindow(QMainWindow):
         a = appearance_from_prefs(prefs)
         if a != self._appearance:
             self._apply_appearance(a)
-
-    def _apply_list_appearance(self, a: Appearance) -> None:
-        self._tree.setFont(build_terminal_font(a.font_family, a.font_size))
-        base = QColor(a.bg)
-        pal = self._tree.palette()
-        pal.setColor(QPalette.Base, base)
-        pal.setColor(
-            QPalette.AlternateBase,
-            base.lighter(112) if base.lightness() < 128 else base.darker(106),
-        )
-        pal.setColor(QPalette.Text, QColor(a.fg))
-        self._tree.setPalette(pal)
 
     # -- updating -------------------------------------------------------- #
 
