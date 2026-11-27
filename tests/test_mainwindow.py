@@ -1424,7 +1424,7 @@ def test_a_mixed_list_gets_a_heading_per_kind_with_removals_first(window):
     ])))
     group = window._tree.topLevelItem(0)
     kinds = [row.text(0) for row in _rows(group)]
-    assert kinds == ["To be removed (1)", "New (1)", "To be updated (1)"]
+    assert kinds == ["To be removed (1)", "To be installed (1)", "To be updated (1)"]
     removed = _rows(group)[0].child(0)
     assert [removed.text(i) for i in range(3)] == ["yast2-packager", "5.0.12", ""]
     updated = _rows(group)[2].child(0)

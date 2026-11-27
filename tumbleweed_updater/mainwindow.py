@@ -347,7 +347,7 @@ _KIND_TITLES = (
     (Action.REMOVE, "To be removed"),
     (Action.DOWNGRADE, "To be downgraded"),
     (Action.CHANGE_ARCH, "Changing architecture"),
-    (Action.INSTALL, "New"),
+    (Action.INSTALL, "To be installed"),  # not "New", which is a column
     (Action.REINSTALL, "To be reinstalled"),
     (Action.UPGRADE, "To be updated"),
 )
