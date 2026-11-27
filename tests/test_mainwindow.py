@@ -12,7 +12,7 @@ from datetime import date, timedelta
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QEventLoop, QObject, QTimer, Signal
+from PySide6.QtCore import QEventLoop, QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from tumbleweed_updater import dialogs
@@ -1401,3 +1401,48 @@ def test_flatpak_asks_nothing_when_zypper_asks_nothing(
     assert [("-y" in s.argv) for s in steps] == [no_confirm, no_confirm]
     note = "Flatpak apps update without asking to confirm"
     assert (note in window._terminal.buffer_text()) is no_confirm
+
+
+# --------------------------------------------------------------------------- #
+# The list: columns, kinds and the tickbox on the group row
+
+
+def _rows(item):
+    return [item.child(i) for i in range(item.childCount())]
+
+
+def test_a_mixed_list_gets_a_heading_per_kind_with_removals_first(window):
+    window.apply_zypper_status(UpdateStatus(zypper=ZypperResult(packages=[
+        Package("firefox", Action.UPGRADE, "146.0", "145.0", "x86_64"),
+        Package("yast2-packager", Action.REMOVE, "", "5.0.12", "noarch"),
+        Package("libavcodec62", Action.INSTALL, "8.0.1", "", "x86_64"),
+    ])))
+    group = window._tree.topLevelItem(0)
+    kinds = [row.text(0) for row in _rows(group)]
+    assert kinds == ["To be removed (1)", "New (1)", "To be updated (1)"]
+    removed = _rows(group)[0].child(0)
+    assert [removed.text(i) for i in range(3)] == ["yast2-packager", "5.0.12", ""]
+    updated = _rows(group)[2].child(0)
+    assert [updated.text(i) for i in range(3)] == ["firefox", "145.0", "146.0"]
+
+
+def test_a_list_of_only_updates_stays_flat_and_names_odd_architectures(window):
+    window.apply_zypper_status(UpdateStatus(zypper=ZypperResult(packages=[
+        Package("mesa", Action.UPGRADE, "25.3.1", "25.3.0", "x86_64"),
+        Package("wine-32bit", Action.UPGRADE, "10.1", "10.0", "i586"),
+        Package("kernel-default", Action.UPGRADE, "6.18.2", "6.18.1", "x86_64"),
+    ])))
+    names = [row.text(0) for row in _rows(window._tree.topLevelItem(0))]
+    assert names == ["mesa", "wine-32bit (i586)", "kernel-default"]
+
+
+def test_unticking_the_group_row_turns_the_update_button_off(window):
+    _ready_to_update(window)
+    assert window._btn_update.isEnabled()
+    group = window._tree.topLevelItem(0)
+    group.setCheckState(0, Qt.Unchecked)
+    assert not window._chk_system.isChecked()
+    assert not window._btn_update.isEnabled()
+    # A fresh check keeps the choice, as the old tickbox did.
+    _apply(window, packages=_some_packages(43))
+    assert window._tree.topLevelItem(0).checkState(0) == Qt.Unchecked

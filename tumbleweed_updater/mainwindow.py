@@ -6,12 +6,12 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from functools import partial
 
-from PySide6.QtCore import QFileSystemWatcher, QProcess, Qt, QTimer, Signal
+from PySide6.QtCore import QFileSystemWatcher, QObject, QProcess, Qt, QTimer, Signal
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QCheckBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QMainWindow,
     QMessageBox,
@@ -127,15 +127,6 @@ _COULD_NOT_CHECK = "Could not check for updates"
 def _count(n: int, singular: str, plural: str | None = None) -> str:
     """A number with the word that goes with it: "1 update", "12 updates"."""
     return f"{n} {singular if n == 1 else (plural or singular + 's')}"
-
-_ACTION_LABELS = {
-    Action.UPGRADE: "upgrade",
-    Action.DOWNGRADE: "downgrade",
-    Action.INSTALL: "new",
-    Action.REINSTALL: "reinstall",
-    Action.REMOVE: "remove",
-    Action.CHANGE_ARCH: "arch change",
-}
 
 
 # How long a source has to have been unreachable before the window stops
@@ -342,6 +333,115 @@ def _relative_time(iso: str) -> str:
     return f"{_count(secs // 86400, 'day')} ago"
 
 
+# The kinds of change, in the order their groups are listed. Removals come
+# first: a package going away is the one thing in the list worth stopping for.
+_KIND_TITLES = (
+    (Action.REMOVE, "To be removed"),
+    (Action.DOWNGRADE, "To be downgraded"),
+    (Action.CHANGE_ARCH, "Changing architecture"),
+    (Action.INSTALL, "New"),
+    (Action.REINSTALL, "To be reinstalled"),
+    (Action.UPGRADE, "To be updated"),
+)
+# Architectures that go without saying, on top of whichever one most of the
+# list is for (x86_64 here).
+_USUAL_ARCHES = {"noarch", ""}
+
+
+def _package_label(p, usual_arch: str) -> str:
+    if p.arch in _USUAL_ARCHES or p.arch == usual_arch:
+        return p.name
+    return f"{p.name} ({p.arch})"
+
+
+def _versions(p) -> tuple[str, str]:
+    """The Installed and New columns for one package."""
+    if p.action is Action.INSTALL:
+        return "", p.new_version
+    if p.action is Action.REMOVE:
+        return p.old_version, ""
+    return p.old_version, p.new_version
+
+
+def _add_package_rows(group: QTreeWidgetItem, packages) -> None:
+    """Add *packages* under *group*, split by kind when there is more than one.
+
+    A list that is all updates stays flat. A mixed one gets a heading per kind,
+    so a removal is not one line among hundreds of updates.
+    """
+    arches = [p.arch for p in packages if p.arch not in _USUAL_ARCHES]
+    usual_arch = max(set(arches), key=arches.count) if arches else ""
+    kinds = {p.action for p in packages}
+    for action, title in _KIND_TITLES:
+        rows = [p for p in packages if p.action is action]
+        if not rows:
+            continue
+        parent = group
+        if len(kinds) > 1:
+            parent = QTreeWidgetItem([f"{title} ({len(rows)})"])
+            group.addChild(parent)
+            parent.setFirstColumnSpanned(True)
+        for p in rows:
+            parent.addChild(QTreeWidgetItem([_package_label(p, usual_arch), *_versions(p)]))
+
+
+class _GroupToggle(QObject):
+    """The tickbox on a group row, with the part of QCheckBox the window uses.
+
+    The rows are rebuilt on every render, so the choice lives here and is put
+    back on each new row by bind(). An explicit untick is kept for as long as
+    the group stays in the list (see _render()).
+    """
+
+    toggled = Signal(bool)
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._checked = True
+        self._enabled = False
+        self.item: QTreeWidgetItem | None = None
+
+    def isChecked(self) -> bool:  # noqa: N802 (QCheckBox's name)
+        return self._checked
+
+    def setChecked(self, checked: bool) -> None:  # noqa: N802
+        checked = bool(checked)
+        changed = checked != self._checked
+        self._checked = checked
+        self._sync()
+        if changed:
+            self.toggled.emit(checked)
+
+    def isEnabled(self) -> bool:  # noqa: N802
+        return self._enabled
+
+    def setEnabled(self, enabled: bool) -> None:  # noqa: N802
+        self._enabled = bool(enabled)
+        self._sync()
+
+    def bind(self, item: QTreeWidgetItem) -> None:
+        self.item = item
+        self._sync()
+
+    def unbind(self) -> None:
+        self.item = None
+
+    def _sync(self) -> None:
+        if self.item is None:
+            return
+        tree = self.item.treeWidget()
+        blocked = tree.blockSignals(True) if tree else False
+        flags = self.item.flags() | Qt.ItemIsUserCheckable
+        if self._enabled:
+            flags |= Qt.ItemIsEnabled
+        else:
+            flags &= ~Qt.ItemIsEnabled
+        self.item.setFlags(flags)
+        self.item.setCheckState(0, Qt.Checked if self._checked else Qt.Unchecked)
+        if tree:
+            tree.blockSignals(blocked)
+
+
 class MainWindow(QMainWindow):
     stateChanged = Signal(object, str)  # TrayState, tooltip
     checkRequested = Signal()
@@ -489,24 +589,30 @@ class MainWindow(QMainWindow):
         top_l = QVBoxLayout(top)
         top_l.setContentsMargins(0, 0, 0, 0)
 
-        self._chk_system = QCheckBox("System updates")
-        self._chk_flatpak = QCheckBox("Flatpak updates")
-        for chk in (self._chk_system, self._chk_flatpak):
-            chk.setChecked(True)
-            chk.toggled.connect(self._update_buttons)
-            top_l.addWidget(chk)
-
         self._tree = QTreeWidget()
-        # "Details", not "Arch": a package row shows its architecture there, but
-        # a Flatpak row shows where it is installed and where it comes from.
-        self._tree.setHeaderLabels(["Package", "Change", "Details"])
+        # The version columns are what a reader compares, so they are sized to
+        # their contents and never cut off; the name column takes what is left.
+        # Architecture is not a column: it is almost always the same for every
+        # row, so _package_label() adds it to the name only when it is not.
+        self._tree.setHeaderLabels(["Package", "Installed", "New"])
         self._tree.setRootIsDecorated(True)
         self._tree.setSelectionMode(QAbstractItemView.NoSelection)
         self._tree.setAlternatingRowColors(True)
-        self._tree.header().setStretchLastSection(False)
-        self._tree.setColumnWidth(0, 320)
-        self._tree.setColumnWidth(1, 260)
+        header = self._tree.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
         top_l.addWidget(self._tree, 1)
+
+        # The tickboxes are on the group rows themselves ("System updates",
+        # "Flatpak apps"), next to what they choose, rather than in a row of
+        # their own above the list.
+        self._chk_system = _GroupToggle(self)
+        self._chk_flatpak = _GroupToggle(self)
+        for chk in (self._chk_system, self._chk_flatpak):
+            chk.toggled.connect(self._update_buttons)
+        self._tree.itemChanged.connect(self._on_tree_item_changed)
         self._splitter.addWidget(top)
 
         self._appearance = appearance_from_prefs(self._settings.load())
@@ -999,31 +1105,35 @@ class MainWindow(QMainWindow):
         fp_count = f.count if self._include_flatpak() else 0
         total = z.count + fp_count
 
+        # Rebuilding the rows fires itemChanged for every check state set on
+        # the way; none of those is the user ticking anything.
+        self._tree.blockSignals(True)
         self._tree.clear()
+        self._chk_system.unbind()
+        self._chk_flatpak.unbind()
         if z.count:
-            self._add_group(
-                f"System updates: {_count(z.count, 'package')}",
-                [
-                    (p.name, f"{_ACTION_LABELS.get(p.action, '')} · {p.summary_line}"
-                     if p.summary_line else _ACTION_LABELS.get(p.action, ""), p.arch)
-                    for p in z.packages
-                ],
+            group = self._add_group(
+                f"System updates: {_count(z.count, 'package')}", self._chk_system
             )
+            _add_package_rows(group, z.packages)
         elif z.needs_decision:
             # Nothing to list, since the solver stopped before listing it, but
             # an empty table under a "System upgrade" tickbox reads as nothing
             # to do.
-            self._add_group("System updates: waiting for your choice", [])
+            self._add_group("System updates: waiting for your choice", self._chk_system)
         if fp_count:
-            self._add_group(
-                f"Flatpak apps: {_count(f.count, 'update')}",
-                [
-                    (r.ref_id, f"→ {r.version}" if r.version else "update",
-                     f"{r.installation} · {r.origin}")
-                    for r in f.refs
-                ],
+            group = self._add_group(
+                f"Flatpak apps: {_count(f.count, 'update')}", self._chk_flatpak
             )
+            for r in f.refs:
+                row = QTreeWidgetItem([r.ref_id, "", r.version or "newer version"])
+                # Where it is installed and where it comes from, for anyone
+                # who wants to know, without a column of "system · flathub".
+                where = "for all users" if r.installation == "system" else "for you"
+                row.setToolTip(0, f"Installed {where}, from {r.origin}")
+                group.addChild(row)
         self._tree.expandAll()
+        self._tree.blockSignals(False)
 
         # A category defaults to "checked" when it first has something to do;
         # an explicit uncheck is kept as long as the category stays available.
@@ -1078,14 +1188,21 @@ class MainWindow(QMainWindow):
         self._update_buttons()
         self._emit_state(deferral)
 
-    def _add_group(self, title: str, rows: list[tuple[str, str, str]]) -> None:
-        parent = QTreeWidgetItem([title, "", ""])
+    def _add_group(self, title: str, toggle: "_GroupToggle") -> QTreeWidgetItem:
+        parent = QTreeWidgetItem([title])
         font = parent.font(0)
         font.setBold(True)
         parent.setFont(0, font)
         self._tree.addTopLevelItem(parent)
-        for name, change, arch in rows:
-            parent.addChild(QTreeWidgetItem([name, change, arch]))
+        parent.setFirstColumnSpanned(True)
+        toggle.bind(parent)
+        return parent
+
+    def _on_tree_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
+        # Only a group row's tickbox means anything; package rows have none.
+        for toggle in (self._chk_system, self._chk_flatpak):
+            if toggle.item is item and column == 0:
+                toggle.setChecked(item.checkState(0) == Qt.Checked)
 
     def _deferral(self) -> tuple[date, str] | None:
         """The day the check is put off until and why, or None.
