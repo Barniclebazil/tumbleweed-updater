@@ -60,19 +60,23 @@ from .workers import FlatpakChecker, LockWaiter
 # exactly that cascade to stay out of the way, so it sets nothing but the
 # background and lets the button keep the theme's own look.
 _BANNER_STYLES = {
+    # Dark text, not white: white on this orange measures 2.8:1, under the
+    # 4.5:1 that normal-sized text needs to be read comfortably, and #232629
+    # (Breeze's own dark grey) measures 5.4:1. The orange stays, because the
+    # orange is what says something is wrong.
     "warning": """
-        #banner { background: #f67400; color: white; border-radius: 4px; }
+        #banner { background: #f67400; color: #232629; border-radius: 4px; }
         #banner QPushButton {
-            background: rgba(0, 0, 0, 0.22);
-            color: white;
-            border: 1px solid rgba(255, 255, 255, 0.7);
+            background: rgba(255, 255, 255, 0.28);
+            color: #232629;
+            border: 1px solid rgba(35, 38, 41, 0.6);
             border-radius: 3px;
             padding: 4px 12px;
         }
-        #banner QPushButton:hover { background: rgba(0, 0, 0, 0.38); }
+        #banner QPushButton:hover { background: rgba(255, 255, 255, 0.45); }
         #banner QPushButton:disabled {
-            color: rgba(255, 255, 255, 0.5);
-            border-color: rgba(255, 255, 255, 0.3);
+            color: rgba(35, 38, 41, 0.5);
+            border-color: rgba(35, 38, 41, 0.3);
         }
     """,
     # No box, no colour, nothing overridden: the text sits in the window like
@@ -526,8 +530,10 @@ class MainWindow(QMainWindow):
 
         self._update_notice = QWidget()
         self._update_notice.setAttribute(Qt.WA_StyledBackground, True)
+        # A deeper blue than Breeze's #2a7fff, which gave white text 3.8:1;
+        # this one gives 5.6:1.
         self._update_notice.setStyleSheet(
-            "background: #2a7fff; color: white; border-radius: 4px;"
+            "background: #1d63d1; color: white; border-radius: 4px;"
         )
         notice_l = QHBoxLayout(self._update_notice)
         notice_l.setContentsMargins(8, 6, 8, 6)
