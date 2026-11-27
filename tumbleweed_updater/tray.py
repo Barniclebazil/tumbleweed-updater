@@ -45,11 +45,18 @@ class TrayIcon(QSystemTrayIcon):
         self._state = TrayState.IDLE
 
         self._menu = QMenu()
-        self.act_open = QAction("Show updates…", self._menu)
+        # A heading, not a command: it says what state the app is in, which the
+        # tooltip does too but only while the pointer rests on the icon.
+        self.act_state = QAction(APP_NAME, self._menu)
+        self.act_state.setEnabled(False)
+        # No ellipsis: it opens the window and asks for nothing more first.
+        self.act_open = QAction("Show updates", self._menu)
         self.act_check = QAction("Check now", self._menu)
         self.act_update = QAction("Update now…", self._menu)
         self.act_settings = QAction("Settings…", self._menu)
         self.act_quit = QAction("Quit", self._menu)
+        self._menu.addAction(self.act_state)
+        self._menu.addSeparator()
         self._menu.addAction(self.act_open)
         self._menu.addSeparator()
         self._menu.addAction(self.act_check)
@@ -72,6 +79,9 @@ class TrayIcon(QSystemTrayIcon):
 
     def set_state(self, state: TrayState, tooltip: str) -> None:
         self.setToolTip(f"{APP_NAME}\n{tooltip}")
+        # The menu's heading is the first line only: the window's headline.
+        lines = tooltip.splitlines()
+        self.act_state.setText(lines[0] if lines and lines[0] else APP_NAME)
         # Disabled for every state but UPDATES, CHECKING included: it is what
         # stops this menu starting an update while a check has zypper's lock.
         # The window emits the real state when the check ends, which brings it

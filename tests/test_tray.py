@@ -134,3 +134,21 @@ def test_error_dot_is_red_and_never_orange(tray):
 
     assert "#da4453" in corner
     assert "#f67400" not in corner
+
+
+def test_the_menu_opens_with_the_state_as_a_disabled_heading(tray):
+    first = tray.contextMenu().actions()[0]
+    assert not first.isEnabled()
+    assert first.text()  # the app name, before any state has arrived
+
+    tray.set_state(TrayState.UPDATES, "8 updates available\nmore detail")
+
+    assert first is tray.act_state
+    assert not first.isEnabled()
+    assert first.text() == "8 updates available"
+    assert tray.contextMenu().actions()[1].isSeparator()
+
+
+def test_the_open_entry_has_no_ellipsis(tray):
+    """It opens the window and asks for nothing first."""
+    assert tray.act_open.text() == "Show updates"
