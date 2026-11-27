@@ -760,7 +760,8 @@ class MainWindow(QMainWindow):
         settings_act.triggered.connect(self.open_settings)
         snapshots_act = QAction("Snapshots…", self)
         snapshots_act.triggered.connect(self._open_snapshots)
-        about_act = QAction("About…", self)
+        # No ellipsis: it only shows information and asks for nothing.
+        about_act = QAction(f"About {APP_NAME}", self)
         about_act.triggered.connect(self._open_about)
         quit_act = QAction("Quit", self)
         # Not QApplication.quit directly: that would skip the "an update is
