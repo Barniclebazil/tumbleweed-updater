@@ -72,7 +72,7 @@ export function build(el) {
     x: 150, y: 330, width: 700,
   });
   term = h(`<div style="position:absolute;left:905px;top:150px;width:900px;transform-origin:30% 50%">
-    <div class="label" style="font-family:var(--ui);font-size:20px;color:#fcfcfc;margin:0 0 12px 4px">Terminal (if the update asks a question, type your answer here):</div>
+    <div class="label" style="font-family:var(--ui);font-size:20px;color:#fcfcfc;margin:0 0 12px 4px">If the update asks a question, type your answer in the terminal below.</div>
     <div class="term" style="position:relative;height:720px">${Array.from({ length: VISIBLE }, () => '<div class="ln"></div>').join('')}</div>
   </div>`);
   label = term.querySelector('.label');
