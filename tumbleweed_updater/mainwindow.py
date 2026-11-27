@@ -1402,6 +1402,10 @@ class MainWindow(QMainWindow):
             self._statusbar(text)
 
     def _set_running(self, running: bool) -> None:
+        # The list cannot change while the update runs, and the terminal is
+        # where anything happens (including a question to answer), so the
+        # terminal gets the whole height until the run is over.
+        self._splitter.widget(0).setVisible(not running)
         self._btn_update.setVisible(not running)
         self._btn_cancel.setVisible(running)
         self._btn_check.setEnabled(not running)

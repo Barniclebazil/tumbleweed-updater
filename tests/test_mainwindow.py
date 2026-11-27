@@ -1481,3 +1481,11 @@ def test_the_mark_beside_the_headline_follows_the_tray_state(window):
         UpdateStatus(zypper=ZypperResult(), generated="2026-11-27T10:00:00+00:00")
     )
     assert window._mark_state is TrayState.IDLE
+
+
+def test_the_list_steps_aside_while_an_update_runs(window):
+    _ready_to_update(window)
+    window._set_running(True)
+    assert not window._splitter.widget(0).isVisibleTo(window._splitter)
+    window._set_running(False)
+    assert window._splitter.widget(0).isVisibleTo(window._splitter)
