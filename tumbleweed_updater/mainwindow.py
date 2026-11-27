@@ -684,7 +684,10 @@ class MainWindow(QMainWindow):
         tb_l = QVBoxLayout(self._terminal_box)
         tb_l.setContentsMargins(0, 0, 0, 0)
         tb_l.addWidget(
-            QLabel("Terminal (if the update asks a question, type your answer here):")
+            QLabel(
+                "If the update asks a question, type your answer in the "
+                "terminal below."
+            )
         )
         self._terminal = TerminalWidget(
             font_family=a.font_family,
