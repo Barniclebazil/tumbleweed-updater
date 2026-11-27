@@ -99,3 +99,18 @@ def test_the_menus_update_entry_is_dead_while_checking(tray):
 def test_the_menus_update_entry_is_dead_while_installing(tray):
     tray.set_state(TrayState.INSTALLING, "Installing updates…")
     assert not tray.act_update.isEnabled()
+
+
+def test_updates_icon_has_a_badge_in_the_top_right_corner(tray):
+    """The dot is what tells updates from idle without relying on colour."""
+    tray.set_state(TrayState.UPDATES, "42 update(s) available")
+    image = tray.icon().pixmap(22, 22).toImage()
+    corner = [image.pixelColor(x, y) for x in range(15, 22) for y in range(0, 7)]
+
+    assert any(c.alpha() == 255 and c.name() == "#f67400" for c in corner)
+
+    tray.set_state(TrayState.IDLE, "Up to date")
+    image = tray.icon().pixmap(22, 22).toImage()
+    corner = [image.pixelColor(x, y) for x in range(15, 22) for y in range(0, 7)]
+
+    assert not any(c.alpha() == 255 and c.name() == "#f67400" for c in corner)

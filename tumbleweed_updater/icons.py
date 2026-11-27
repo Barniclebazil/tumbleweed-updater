@@ -19,7 +19,7 @@ runtime to tint it in.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QByteArray, QRectF, Qt
+from PySide6.QtCore import QByteArray, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QGuiApplication, QImage, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
@@ -74,6 +74,14 @@ _WINDOW_SUFFIX = "-window"
 # Breeze's orange, not openSUSE's - picked to stand out in a Plasma panel
 # whatever the theme, which is the tray's whole job here.
 _ATTENTION = "#f67400"
+# The badge is this fraction of the icon's width across, and sits in the
+# top-right corner. A third is the smallest that still reads as a dot at the
+# panel's 22px, where the mark's own arrows have already merged into the line.
+_BADGE_SHARE = 1 / 3
+# The ring cut out of the mark around the badge, as a fraction of the icon's
+# width, but never less than one whole pixel: a thinner gap fills in at 16px
+# and the dot merges with the strokes it sits beside.
+_BADGE_GAP_SHARE = 1 / 16
 # openSUSE green, as used by openSUSE-distributor-logo.svg, the Welcome app and
 # the YaST icons. Nothing here paints with it: data/icons/tumbleweed-updater.svg
 # carries the value itself, since the launcher is handed that file as it is and
@@ -135,10 +143,40 @@ def _harden(image: QImage, size: int) -> QImage:
     return image
 
 
+def _add_badge(image: QImage, size: int, color: QColor) -> None:
+    """Paint a filled dot in the top-right corner of *image*, in place.
+
+    A slightly larger circle is cleared first, so a thin ring of the mark is
+    cut away around the dot and the two stay apart at 16-22px. This runs after
+    the mark has been supersampled and deepened, never inside the SVG: the
+    deepening would otherwise fatten the dot and fill in the gap.
+    """
+    radius = size * _BADGE_SHARE / 2
+    gap = max(1.0, size * _BADGE_GAP_SHARE)
+    # Centred so the knocked-out ring just touches the corner of the icon.
+    centre = QPointF(size - radius - gap, radius + gap)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setPen(Qt.NoPen)
+    painter.setCompositionMode(QPainter.CompositionMode_Clear)
+    painter.drawEllipse(centre, radius + gap, radius + gap)
+    painter.setCompositionMode(QPainter.CompositionMode_SourceOver)
+    painter.setBrush(color)
+    painter.drawEllipse(centre, radius, radius)
+    painter.end()
+
+
 def _one_size(
-    renderer: QSvgRenderer, size: int, deepen: bool = True, harden: bool = False
+    renderer: QSvgRenderer,
+    size: int,
+    deepen: bool = True,
+    harden: bool = False,
+    badge: QColor | None = None,
 ) -> QPixmap:
-    """One pixmap: supersampled, scaled down, then deepened or hardened."""
+    """One pixmap: supersampled, scaled down, then deepened or hardened.
+
+    *badge*, if given, is the colour of a dot added last. See _add_badge().
+    """
     big = size * _SUPERSAMPLE
     image = QImage(big, big, QImage.Format_ARGB32_Premultiplied)
     image.fill(Qt.transparent)
@@ -159,24 +197,34 @@ def _one_size(
         for _ in range(passes):
             painter.drawImage(0, 0, source)
         painter.end()
+    if badge is not None:
+        _add_badge(image, size, badge)
     return QPixmap.fromImage(image)
 
 
-def _render(svg_text: str, color: QColor, title_bar: bool = False) -> QIcon:
+def _render(
+    svg_text: str,
+    color: QColor,
+    title_bar: bool = False,
+    badge: QColor | None = None,
+) -> QIcon:
     """Rasterise *svg_text* at every size the desktop is likely to ask for.
 
     *color* substitutes the SVG's currentColor, which is how both the tray and
     the window icon follow the Plasma theme. *title_bar* is for a drawing made
     for the size a decoration asks for: it is rendered as drawn rather than
     deepened (see _DEEPEN), and its small sizes are hardened (see
-    _HARDEN_UPTO, which is the one that actually made this legible).
+    _HARDEN_UPTO, which is the one that actually made this legible). *badge*
+    adds a dot in that colour to every size, for the tray (see _add_badge).
     """
     data = QByteArray(svg_text.replace("currentColor", color.name()).encode("utf-8"))
     renderer = QSvgRenderer(data)
     icon = QIcon()
     for size in _SIZES:
         icon.addPixmap(
-            _one_size(renderer, size, deepen=not title_bar, harden=title_bar)
+            _one_size(
+                renderer, size, deepen=not title_bar, harden=title_bar, badge=badge
+            )
         )
     return icon
 
@@ -193,6 +241,19 @@ def idle_icon(style: str, color: QColor) -> QIcon:
 def updates_icon(style: str) -> QIcon:
     svg = _style_svg(style)
     return _render(svg, QColor(_ATTENTION)) if svg else _fallback()
+
+
+def updates_badged_icon(style: str) -> QIcon:
+    """The tray's "updates waiting": the orange mark plus an orange dot.
+
+    The dot is there so the state differs from idle by shape as well as by
+    colour, which a colour-blind user or a monochrome panel theme needs.
+    """
+    svg = _style_svg(style)
+    if not svg:
+        return _fallback()
+    attention = QColor(_ATTENTION)
+    return _render(svg, attention, badge=attention)
 
 
 def window_icon(style: str = DEFAULT_ICON_STYLE) -> QIcon:
