@@ -114,3 +114,23 @@ def test_updates_icon_has_a_badge_in_the_top_right_corner(tray):
     corner = [image.pixelColor(x, y) for x in range(15, 22) for y in range(0, 7)]
 
     assert not any(c.alpha() == 255 and c.name() == "#f67400" for c in corner)
+
+
+def test_error_does_not_look_like_idle(tray):
+    """A failed check used to show the same mark as "nothing to do"."""
+    tray.set_state(TrayState.IDLE, "Up to date")
+    idle = _mark(tray)
+
+    tray.set_state(TrayState.ERROR, "Could not check for updates")
+
+    assert _mark(tray) != idle
+
+
+def test_error_dot_is_red_and_never_orange(tray):
+    tray.set_state(TrayState.ERROR, "Could not check for updates")
+    image = tray.icon().pixmap(22, 22).toImage()
+    corner = {image.pixelColor(x, y).name() for x in range(15, 22) for y in range(0, 7)
+              if image.pixelColor(x, y).alpha() == 255}
+
+    assert "#da4453" in corner
+    assert "#f67400" not in corner

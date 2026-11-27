@@ -10,7 +10,8 @@ States:
 * **installing** - the same: there are updates, and they are going in.
 * **checking**   - no icon of its own. The mark keeps saying whatever it
                    already knew, and only the tooltip changes.
-* **error**      - monochrome but the tooltip carries the message.
+* **error**      - the idle mark with a red dot (Breeze's #da4453), so a failed
+                   check does not look like "all is well". Red, never orange.
 
 Orange therefore means exactly one thing: there are updates. A check used to
 turn it orange as well, which put a bright mark in the panel every few hours to
@@ -25,7 +26,7 @@ from PySide6.QtGui import QAction, QGuiApplication
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 from . import APP_NAME
-from .icons import idle_icon, text_color, updates_badged_icon
+from .icons import error_icon, idle_icon, text_color, updates_badged_icon
 from .settings import DEFAULT_ICON_STYLE, SettingsStore
 
 
@@ -100,6 +101,8 @@ class TrayIcon(QSystemTrayIcon):
         style = self._style()
         if self._state in (TrayState.UPDATES, TrayState.INSTALLING):
             self.setIcon(updates_badged_icon(style))
+        elif self._state is TrayState.ERROR:
+            self.setIcon(error_icon(style, text_color()))
         else:
             self.setIcon(idle_icon(style, text_color()))
 

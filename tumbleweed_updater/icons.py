@@ -74,6 +74,9 @@ _WINDOW_SUFFIX = "-window"
 # Breeze's orange, not openSUSE's - picked to stand out in a Plasma panel
 # whatever the theme, which is the tray's whole job here.
 _ATTENTION = "#f67400"
+# Breeze's negative red, for the tray's badge when a check failed. Orange keeps
+# meaning one thing, there are updates, so a failure needs a colour of its own.
+_FAILURE = "#da4453"
 # The badge is this fraction of the icon's width across, and sits in the
 # top-right corner. A third is the smallest that still reads as a dot at the
 # panel's 22px, where the mark's own arrows have already merged into the line.
@@ -254,6 +257,15 @@ def updates_badged_icon(style: str) -> QIcon:
         return _fallback()
     attention = QColor(_ATTENTION)
     return _render(svg, attention, badge=attention)
+
+
+def error_icon(style: str, color: QColor) -> QIcon:
+    """The tray's "the check failed": the idle mark plus a red dot.
+
+    Red, never orange: orange means there are updates and nothing else.
+    """
+    svg = _style_svg(style)
+    return _render(svg, color, badge=QColor(_FAILURE)) if svg else _fallback()
 
 
 def window_icon(style: str = DEFAULT_ICON_STYLE) -> QIcon:
