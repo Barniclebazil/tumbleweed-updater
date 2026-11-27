@@ -702,7 +702,9 @@ class MainWindow(QMainWindow):
         self._btn_update = QPushButton(_UPDATE_BUTTON_TEXT)
         self._btn_update.setDefault(True)
         self._btn_update.clicked.connect(self._on_update_clicked)
-        self._btn_cancel = QPushButton("Cancel")
+        # The same verb as the progress row's "Stopping the update" once it
+        # is pressed; "Cancel" reads as closing a dialog.
+        self._btn_cancel = QPushButton("Stop update")
         self._btn_cancel.clicked.connect(self._runner_cancel)
         self._btn_cancel.hide()
         buttons.addWidget(self._btn_check)
@@ -1122,10 +1124,10 @@ class MainWindow(QMainWindow):
             self._run_bar.setValue(value)
 
     def _runner_cancel(self) -> None:
-        # Cancel sends Ctrl-C to the step that is running now and drops the
+        # Stop update sends Ctrl-C to the step that is running now and drops the
         # rest (UpdateRunner.cancel). The progress row then says it is stopping.
         if not self._runner.cancel():
-            self._statusbar("Nothing to cancel.")
+            self._statusbar("Nothing to stop.")
 
     def _on_run_finished(self, ok: bool, message: str) -> None:
         self._set_running(False)

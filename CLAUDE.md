@@ -202,7 +202,7 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
   `CREEP_TO` (99%), slowing as it goes, driven by `UpdateRunner._creep`. That
   creep is time, not measurement, chosen because a still bar for half a minute
   looked stuck. Only the zypper step is read (`Step.counts_packages`); Flatpak
-  steps keep a moving bar and their label, and so does Cancel ("Stopping the
+  steps keep a moving bar and their label, and so does Stop update ("Stopping the
   update"). Checks keep the small bar beside "Check now". The formats come
   from zypper's source for 1.14.101, not from a captured run, and
   `tests/test_progress.py` says so: the first real update is the test of them.
