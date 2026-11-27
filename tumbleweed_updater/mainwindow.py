@@ -667,7 +667,7 @@ class MainWindow(QMainWindow):
         self._list_stack.addWidget(empty)
         top_l.addWidget(self._list_stack, 1)
 
-        # The tickboxes are on the group rows themselves ("System updates",
+        # The tickboxes are on the group rows themselves ("System packages",
         # "Flatpak apps"), next to what they choose, rather than in a row of
         # their own above the list.
         self._chk_system = _GroupToggle(self)
@@ -1188,19 +1188,19 @@ class MainWindow(QMainWindow):
         self._chk_system.unbind()
         self._chk_flatpak.unbind()
         if z.count:
-            group = self._add_group(
-                f"System updates: {_count(z.count, 'package')}", self._chk_system
-            )
+            # Counted the same way as the kind headings under it, "To be
+            # updated (6)", so the two levels read as one list.
+            group = self._add_group(f"System packages ({z.count})", self._chk_system)
             _add_package_rows(group, z.packages)
         elif z.needs_decision:
             # Nothing to list, since the solver stopped before listing it, but
             # an empty table under a "System upgrade" tickbox reads as nothing
             # to do.
-            self._add_group("System updates: waiting for your choice", self._chk_system)
-        if fp_count:
-            group = self._add_group(
-                f"Flatpak apps: {_count(f.count, 'update')}", self._chk_flatpak
+            self._add_group(
+                "System packages (waiting for your choice)", self._chk_system
             )
+        if fp_count:
+            group = self._add_group(f"Flatpak apps ({f.count})", self._chk_flatpak)
             for r in f.refs:
                 row = QTreeWidgetItem([r.ref_id, "", r.version or "newer version"])
                 # Where it is installed and where it comes from, for anyone

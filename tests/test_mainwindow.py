@@ -1423,6 +1423,7 @@ def test_a_mixed_list_gets_a_heading_per_kind_with_removals_first(window):
         Package("libavcodec62", Action.INSTALL, "8.0.1", "", "x86_64"),
     ])))
     group = window._tree.topLevelItem(0)
+    assert group.text(0) == "System packages (3)"
     kinds = [row.text(0) for row in _rows(group)]
     assert kinds == ["To be removed (1)", "To be installed (1)", "To be updated (1)"]
     removed = _rows(group)[0].child(0)
