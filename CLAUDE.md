@@ -70,13 +70,21 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
   `data/icons/styles/<name>.svg` (`currentColor` stroke). **Tray**: idle →
   palette text colour so it follows the theme, `UPDATES` and `INSTALLING` →
   `#f67400`, which is Breeze's orange and not openSUSE's, chosen to stand out
-  in a panel. Orange means one thing, there are updates, so `TrayState.CHECKING`
+  in a panel, plus a dot in the corner (`updates_badged_icon()`), so the state
+  differs from idle by shape as well as colour, for colour-blind users and
+  monochrome panels. `ERROR` is the idle mark with a red `#da4453` dot
+  (`error_icon()`): red, never orange, since a failed check must not look like
+  "all is well" nor like "there are updates". The dot is cut out of the mark
+  after supersampling (`_add_badge()`), never drawn in the SVG, where the
+  deepening would fatten it. Orange means one thing, there are updates, so `TrayState.CHECKING`
   has **no icon of its own**: `TrayIcon.set_state()` takes the tooltip and the
   state of the menu's "Update now…" from it and then returns, leaving the mark
   saying whatever it knew a moment ago. A check turning the panel orange every
   few hours was attention asked for with nothing to say. The menu item is still
   greyed for `CHECKING`, since that is what stops the tray starting an update
-  while a check holds zypper's lock.
+  while a check holds zypper's lock. The menu opens with a disabled heading
+  (`act_state`) carrying the first line of the tooltip, so the state is
+  readable without hovering.
   **Window, task manager, task switcher** (`window_icon(style)`):
   the same thing the tray shows when idle, so it is white on a dark theme and
   dark on a light one. That is only true because `App._refresh_app_icon()`
@@ -198,6 +206,22 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
   update"). Checks keep the small bar beside "Check now". The formats come
   from zypper's source for 1.14.101, not from a captured run, and
   `tests/test_progress.py` says so: the first real update is the test of them.
+* **Window layout** (`mainwindow.py`). The update list has columns Package /
+  Installed / New; `_package_label()` adds the architecture only when it is
+  unusual, and `_add_package_rows()` adds kind headings (`_KIND_TITLES`) only
+  when kinds are mixed, removals first. The System and Flatpak tickboxes sit on
+  the group rows (`_GroupToggle`), which keeps `_chk_system`/`_chk_flatpak`
+  behaving like the QCheckBoxes they replaced. An empty list is replaced by the
+  mark and one line (`_list_stack`, `_empty_list_text()`), and the list is
+  hidden during a run (`_set_running`) so the terminal has the window. There is
+  no menu bar or status bar: a hamburger `QToolButton` (`_menu_btn`, Alt+M opens
+  it) holds the menu, and `_statusbar()` writes to `_note`, a label beside the
+  buttons, cleared after 8 s. `_state_mark` (`_MARK_SIZE`) shows the app's mark
+  beside the headline, drawn by `_refresh_marks()` from `_tray_state()`, which
+  `_emit_state()` also uses, so window and tray cannot disagree. The orange
+  banner's text is `#232629` (5.4:1 against the orange; white measured 2.8:1),
+  set with an explicit `#banner QLabel` rule because the `#banner` rule did not
+  reach the label; the new-version notice is `#1d63d1`.
 * **`app.py`** owns the `QApplication`, single-instance `QLocalServer`, tray,
   window, and `PrivilegedRunner`. `MainWindow.stateChanged` → `TrayIcon`.
 * **`packagekit.py`** (Qt-free) reads `/run/zypp.pid` and waits on it. Measured
@@ -339,8 +363,8 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
   the dry run still found packages.
   `MainWindow._render_banner()` turns the failures into plain
   language: "software source", never "repository", and the display name, never
-  the alias. **It offers nothing to press** beyond the deferral, because there
-  is nothing left to decide. `SettingsStore.note_unreachable_sources()` /
+  the alias. **For an unreachable source it offers nothing to press** beyond the
+  deferral, because there is nothing left to decide. `SettingsStore.note_unreachable_sources()` /
   `unreachable_since()` remember the day each source first failed (written from
   `apply_zypper_status()`, forgotten the moment a check reaches it again), and
   past `_STALE_SOURCE_DAYS` = 3 the last sentence of `_missing_sources_text()`
@@ -414,8 +438,9 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
   `_render_banner()` puts them first, orange. `_run_failure` also stops
   `closeEvent()` clearing the log on "on_close", since a failed run keeps its
   log whatever `RESET_AFTER_UPDATE` says.
-  The primary banner button — now only "Wait for it and retry" and "Switch X
-  back on" — is greyed out (`MainWindow._update_banner_button()`) while a
+  The primary banner button — "Wait for it and retry", "Switch X back on", and,
+  for `needs_decision`, "Update now…" (`_on_update_clicked`, since the terminal
+  is where the question is answered) — is greyed out (`MainWindow._update_banner_button()`) while a
   check, an update or another source change is running: a check starts by
   itself as soon as an update finishes and holds zypp's lock for half a minute,
   and `zypper modifyrepo` arriving in that window came back with zypper's own
@@ -564,8 +589,8 @@ the source tarball. See `promo/README.md`.
   closes, turns them into one `termthemes.Appearance` with
   `settings.appearance_from_prefs()`, and pushes that into
   `TerminalWidget.apply_appearance()` (which reflows the pyte grid for the new
-  font metrics) and into the update list's font/palette via
-  `MainWindow._apply_list_appearance()`, so the list matches the terminal.
+  font metrics). The update list does not take it: it uses the system theme and
+  fonts, and only the terminal follows the user's terminal appearance.
 * **Terminal themes** (`termthemes.py`, `konsole.py`). A theme is a
   background, a text colour and the 16 ANSI colours, by pyte's names
   (`ANSI_NAMES`; "brown" is yellow); `TerminalWidget` looks them up per widget
