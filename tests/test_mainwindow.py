@@ -1446,3 +1446,13 @@ def test_unticking_the_group_row_turns_the_update_button_off(window):
     # A fresh check keeps the choice, as the old tickbox did.
     _apply(window, packages=_some_packages(43))
     assert window._tree.topLevelItem(0).checkState(0) == Qt.Unchecked
+
+
+def test_nothing_to_list_shows_a_quiet_line_instead_of_an_empty_table(window):
+    window.apply_zypper_status(
+        UpdateStatus(zypper=ZypperResult(), generated="2026-11-27T10:00:00+00:00")
+    )
+    assert window._list_stack.currentIndex() == 1
+    assert window._empty_text.text() == "Nothing to install."
+    _ready_to_update(window)
+    assert window._list_stack.currentIndex() == 0

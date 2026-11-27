@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 from functools import partial
 
 from PySide6.QtCore import QFileSystemWatcher, QObject, QProcess, Qt, QTimer, Signal
-from PySide6.QtGui import QAction
+from PySide6.QtGui import QAction, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSplitter,
+    QStackedWidget,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -25,7 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import APP_NAME, __version__, dialogs
-from .icons import window_icon
+from .icons import idle_icon, window_icon
 from .konsole import watched_paths as konsole_paths
 from .privileged import is_plain
 from .repos import list_repos
@@ -474,6 +475,7 @@ class MainWindow(QMainWindow):
         self.resize(760, 620)
 
         self._build_ui()
+        self._refresh_marks()
 
         # "Same as Konsole" follows Konsole while the app runs, which can be
         # days from the tray. Konsole's files are few and small, so any change
@@ -603,7 +605,24 @@ class MainWindow(QMainWindow):
         header.setSectionResizeMode(0, QHeaderView.Stretch)
         header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        top_l.addWidget(self._tree, 1)
+
+        # With nothing to list, an empty table with column headings says
+        # nothing, so the list gives way to the mark and one quiet line.
+        empty = QWidget()
+        empty_l = QVBoxLayout(empty)
+        empty_l.addStretch(1)
+        self._empty_mark = QLabel()
+        self._empty_mark.setAlignment(Qt.AlignCenter)
+        self._empty_text = QLabel()
+        self._empty_text.setAlignment(Qt.AlignCenter)
+        self._empty_text.setStyleSheet("color: palette(placeholder-text);")
+        empty_l.addWidget(self._empty_mark)
+        empty_l.addWidget(self._empty_text)
+        empty_l.addStretch(2)
+        self._list_stack = QStackedWidget()
+        self._list_stack.addWidget(self._tree)
+        self._list_stack.addWidget(empty)
+        top_l.addWidget(self._list_stack, 1)
 
         # The tickboxes are on the group rows themselves ("System updates",
         # "Flatpak apps"), next to what they choose, rather than in a row of
@@ -794,6 +813,7 @@ class MainWindow(QMainWindow):
     def reload_icon(self) -> None:
         """Rebuild the window icon: the style changed, or the theme did."""
         self.setWindowIcon(window_icon(self._settings.load().icon_style))
+        self._refresh_marks()
 
     def show_and_raise(self) -> None:
         self.showNormal()
@@ -1134,6 +1154,7 @@ class MainWindow(QMainWindow):
                 group.addChild(row)
         self._tree.expandAll()
         self._tree.blockSignals(False)
+        self._list_stack.setCurrentIndex(0 if self._tree.topLevelItemCount() else 1)
 
         # A category defaults to "checked" when it first has something to do;
         # an explicit uncheck is kept as long as the category stays available.
@@ -1175,6 +1196,7 @@ class MainWindow(QMainWindow):
         else:
             self._headline.setText(f"{_count(total, 'update')} available")
         self._render_banner(z, total, deferral)
+        self._empty_text.setText(self._empty_list_text(z, deferral))
 
         bits = [f"Last checked {checked}"]
         if z.count and z.download_size:
@@ -1187,6 +1209,22 @@ class MainWindow(QMainWindow):
 
         self._update_buttons()
         self._emit_state(deferral)
+
+    def _empty_list_text(self, z, deferral) -> str:
+        """The line shown in place of the list when there is nothing in it."""
+        if z.error and not z.count:
+            return "No list of updates to show."
+        if deferral is not None:
+            return "Nothing to show while the check is put off."
+        if not self._status.generated:
+            return "Not checked yet."
+        return "Nothing to install."
+
+    def _refresh_marks(self) -> None:
+        """Draw the mark in the empty list in the theme's quiet text colour."""
+        style = self._settings.load().icon_style
+        quiet = self.palette().color(QPalette.PlaceholderText)
+        self._empty_mark.setPixmap(idle_icon(style, quiet).pixmap(64, 64))
 
     def _add_group(self, title: str, toggle: "_GroupToggle") -> QTreeWidgetItem:
         parent = QTreeWidgetItem([title])
