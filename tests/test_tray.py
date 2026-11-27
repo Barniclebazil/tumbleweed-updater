@@ -151,4 +151,4 @@ def test_the_menu_opens_with_the_state_as_a_disabled_heading(tray):
 
 def test_the_open_entry_has_no_ellipsis(tray):
     """It opens the window and asks for nothing first."""
-    assert tray.act_open.text() == "Show updates"
+    assert tray.act_open.text() == "Open Tumbleweed Updater"

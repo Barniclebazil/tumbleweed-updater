@@ -50,7 +50,8 @@ class TrayIcon(QSystemTrayIcon):
         self.act_state = QAction(APP_NAME, self._menu)
         self.act_state.setEnabled(False)
         # No ellipsis: it opens the window and asks for nothing more first.
-        self.act_open = QAction("Show updates", self._menu)
+        # Not "Show updates", since it opens the window when there are none.
+        self.act_open = QAction(f"Open {APP_NAME}", self._menu)
         self.act_check = QAction("Check now", self._menu)
         self.act_update = QAction("Update now…", self._menu)
         self.act_settings = QAction("Settings…", self._menu)
