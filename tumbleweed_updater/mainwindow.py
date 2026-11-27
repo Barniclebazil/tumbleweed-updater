@@ -564,7 +564,9 @@ class MainWindow(QMainWindow):
         self._update_label = QLabel()
         self._update_label.setWordWrap(True)
         notice_l.addWidget(self._update_label, 1)
-        restart_btn = QPushButton("Restart now")
+        # Not "Restart now": the dialog after an update uses that for
+        # restarting the computer, and this only restarts the app.
+        restart_btn = QPushButton("Restart the app")
         restart_btn.clicked.connect(self.restartRequested.emit)
         notice_l.addWidget(restart_btn)
         self._update_notice.hide()
