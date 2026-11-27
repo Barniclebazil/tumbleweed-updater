@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import APP_NAME, __version__, dialogs
-from .icons import idle_icon, window_icon
+from .icons import error_icon, idle_icon, updates_icon, window_icon
 from .konsole import watched_paths as konsole_paths
 from .privileged import is_plain
 from .repos import list_repos
@@ -96,6 +96,10 @@ _BANNER_STYLES = {
 # Room around the orange box; the plain text lines up with the headline above
 # it instead.
 _BANNER_MARGINS = {"warning": (8, 6, 8, 6), "plain": (0, 2, 0, 2)}
+
+# The mark beside the headline, in pixels: about the height of the headline and
+# the line under it together.
+_MARK_SIZE = 36
 
 # The window's own update button. It always carries this label; see
 # _update_buttons() for why it no longer changes.
@@ -477,6 +481,7 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(window_icon(self._settings.load().icon_style))
         self.resize(760, 620)
 
+        self._mark_state = TrayState.IDLE
         self._build_ui()
         self._refresh_marks()
 
@@ -528,6 +533,10 @@ class MainWindow(QMainWindow):
         # the right, in one row. KDE's own apps (Dolphin, Okular) put their
         # menu in a button like this rather than a menu bar with one entry.
         header = QHBoxLayout()
+        header.setSpacing(10)
+        self._state_mark = QLabel()
+        self._state_mark.setFixedSize(_MARK_SIZE, _MARK_SIZE)
+        header.addWidget(self._state_mark, 0, Qt.AlignVCenter)
         heading = QVBoxLayout()
         heading.setSpacing(4)
         heading.addWidget(self._headline)
@@ -1240,6 +1249,8 @@ class MainWindow(QMainWindow):
         self._subline.setText(" · ".join(bits))
 
         self._update_buttons()
+        self._mark_state = self._tray_state(deferral)[0]
+        self._refresh_marks()
         self._emit_state(deferral)
 
     def _empty_list_text(self, z, deferral) -> str:
@@ -1253,8 +1264,21 @@ class MainWindow(QMainWindow):
         return "Nothing to install."
 
     def _refresh_marks(self) -> None:
-        """Draw the mark in the empty list in the theme's quiet text colour."""
+        """Draw the window's two marks for the current state and theme.
+
+        Beside the headline, the mark the tray is showing: orange when there
+        are updates, a red dot when the check failed, the text colour
+        otherwise. In the empty list, the same mark in the quiet text colour.
+        """
         style = self._settings.load().icon_style
+        text = self.palette().color(QPalette.WindowText)
+        if self._mark_state is TrayState.UPDATES:
+            mark = updates_icon(style)
+        elif self._mark_state is TrayState.ERROR:
+            mark = error_icon(style, text)
+        else:
+            mark = idle_icon(style, text)
+        self._state_mark.setPixmap(mark.pixmap(_MARK_SIZE, _MARK_SIZE))
         quiet = self.palette().color(QPalette.PlaceholderText)
         self._empty_mark.setPixmap(idle_icon(style, quiet).pixmap(64, 64))
 
@@ -1303,34 +1327,37 @@ class MainWindow(QMainWindow):
         )
 
     def _emit_state(self, deferral=None) -> None:
+        if self._runner.is_running or self._privileged.check_running:
+            return
+        self.stateChanged.emit(*self._tray_state(deferral))
+
+    def _tray_state(self, deferral=None) -> tuple[TrayState, str]:
+        """What the status says, as the tray shows it: a state and a tooltip.
+
+        The mark beside the headline is drawn from the same answer, so the
+        window and the panel cannot disagree.
+        """
         z = self._status.zypper
         total = z.count + (
             self._status.flatpak.count if self._include_flatpak() else 0
         )
-        if self._runner.is_running or self._privileged.check_running:
-            return
         if z.error and not z.count:
             # z.error is zypper's or the helper's own wording; the window's
             # banner keeps it in a tooltip, and the panel says what it means.
-            self.stateChanged.emit(TrayState.ERROR, _COULD_NOT_CHECK)
-        elif z.needs_decision and not z.count and not self._question_put_off(
+            return TrayState.ERROR, _COULD_NOT_CHECK
+        if z.needs_decision and not z.count and not self._question_put_off(
             z, deferral
         ):
             # UPDATES, not ERROR: there are updates, and this is also the state
             # that lets the tray menu's "Update now…" start the run that asks.
-            self.stateChanged.emit(TrayState.UPDATES, _WAITING_FOR_A_CHOICE)
-        elif deferral is not None:
+            return TrayState.UPDATES, _WAITING_FOR_A_CHOICE
+        if deferral is not None:
             # The whole point of putting it off: the icon stops looking like
             # there is something to attend to.
-            self.stateChanged.emit(
-                TrayState.IDLE, f"Update check put off until {_day(deferral[0])}"
-            )
-        elif total > 0:
-            self.stateChanged.emit(
-                TrayState.UPDATES, f"{_count(total, 'update')} available"
-            )
-        else:
-            self.stateChanged.emit(TrayState.IDLE, "Up to date")
+            return TrayState.IDLE, f"Update check put off until {_day(deferral[0])}"
+        if total > 0:
+            return TrayState.UPDATES, f"{_count(total, 'update')} available"
+        return TrayState.IDLE, "Up to date"
 
     # -- ui state helpers ------------------------------------------------- #
 

@@ -1469,3 +1469,15 @@ def test_the_question_banner_offers_the_update_that_answers_it(window, monkeypat
     assert window._banner_btn.isEnabled()
     argv = _start_update_from(window, monkeypatch, window._banner_btn)
     assert argv is not None and "-y" not in argv
+
+
+def test_the_mark_beside_the_headline_follows_the_tray_state(window):
+    _ready_to_update(window)
+    assert window._mark_state is TrayState.UPDATES
+    assert not window._state_mark.pixmap().isNull()
+    window.apply_zypper_status(UpdateStatus(zypper=ZypperResult(error="boom")))
+    assert window._mark_state is TrayState.ERROR
+    window.apply_zypper_status(
+        UpdateStatus(zypper=ZypperResult(), generated="2026-11-27T10:00:00+00:00")
+    )
+    assert window._mark_state is TrayState.IDLE
