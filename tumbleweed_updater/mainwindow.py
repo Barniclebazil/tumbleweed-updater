@@ -7,18 +7,20 @@ from datetime import date, datetime, timedelta, timezone
 from functools import partial
 
 from PySide6.QtCore import QFileSystemWatcher, QObject, QProcess, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QPalette
+from PySide6.QtGui import QAction, QIcon, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
     QSplitter,
     QStackedWidget,
+    QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -521,8 +523,24 @@ class MainWindow(QMainWindow):
         # The theme's own colour for secondary text. palette(mid) was darker
         # than the window background on a dark theme, which made this unreadable.
         self._subline.setStyleSheet("color: palette(placeholder-text);")
-        outer.addWidget(self._headline)
-        outer.addWidget(self._subline)
+        # The headline and the line under it on the left, the menu button on
+        # the right, in one row. KDE's own apps (Dolphin, Okular) put their
+        # menu in a button like this rather than a menu bar with one entry.
+        header = QHBoxLayout()
+        heading = QVBoxLayout()
+        heading.setSpacing(4)
+        heading.addWidget(self._headline)
+        heading.addWidget(self._subline)
+        header.addLayout(heading, 1)
+        self._menu_btn = QToolButton()
+        self._menu_btn.setIcon(
+            QIcon.fromTheme("application-menu", QIcon.fromTheme("open-menu"))
+        )
+        self._menu_btn.setToolTip("Menu")
+        self._menu_btn.setAutoRaise(True)
+        self._menu_btn.setPopupMode(QToolButton.InstantPopup)
+        header.addWidget(self._menu_btn, 0, Qt.AlignTop)
+        outer.addLayout(header)
 
         self._update_notice = QWidget()
         self._update_notice.setAttribute(Qt.WA_StyledBackground, True)
@@ -678,6 +696,16 @@ class MainWindow(QMainWindow):
         buttons.addWidget(self._btn_check)
         buttons.addWidget(self._btn_hide_log)
         buttons.addWidget(self._progress)
+        # Short-lived messages ("Update check complete.") that used to go to a
+        # status bar along the bottom, which was a whole strip of window for a
+        # line that is gone in eight seconds.
+        self._note = QLabel()
+        self._note.setStyleSheet("color: palette(placeholder-text);")
+        self._note_timer = QTimer(self)
+        self._note_timer.setSingleShot(True)
+        self._note_timer.setInterval(8000)
+        self._note_timer.timeout.connect(self._note.clear)
+        buttons.addWidget(self._note)
         buttons.addStretch(1)
         buttons.addWidget(self._btn_cancel)
         buttons.addWidget(self._btn_update)
@@ -714,15 +742,16 @@ class MainWindow(QMainWindow):
         # still running" confirmation the tray's Quit goes through, and
         # tearing down the terminal SIGHUPs a zypper transaction in flight.
         quit_act.triggered.connect(self.quitRequested.emit)
-        menu = self.menuBar().addMenu("&Menu")
+        menu = QMenu(self)
+        self._menu_btn.setMenu(menu)
+        # The old menu bar opened with Alt+M; keep that working.
+        QShortcut(QKeySequence("Alt+M"), self, activated=self._menu_btn.showMenu)
         menu.addAction(settings_act)
         menu.addAction(snapshots_act)
         menu.addSeparator()
         menu.addAction(about_act)
         menu.addSeparator()
         menu.addAction(quit_act)
-
-        self.statusBar()
 
     # -- external API -------------------------------------------------------- #
 
@@ -1387,11 +1416,13 @@ class MainWindow(QMainWindow):
             )
         self._terminal.reset()
         self._terminal_box.hide()
-        self.statusBar().clearMessage()
+        self._note.clear()
         self._update_log_controls()
 
     def _statusbar(self, text: str) -> None:
-        self.statusBar().showMessage(text, 8000)
+        """Show a short-lived message beside the buttons for eight seconds."""
+        self._note.setText(text)
+        self._note_timer.start()
 
     def _show_banner(
         self,
