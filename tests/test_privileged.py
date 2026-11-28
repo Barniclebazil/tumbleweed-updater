@@ -125,3 +125,18 @@ def test_a_refused_password_through_a_real_process(runner, monkeypatch, tmp_path
     assert runner.set_interval("weekly")
     assert _wait(lambda: results != [])
     assert results == [(False, privileged.NOT_AUTHORISED)]
+
+
+@pytest.mark.parametrize("allow", [False, True])
+def test_run_check_passes_the_slow_server_option_only_when_asked(
+    runner, monkeypatch, allow
+):
+    seen = []
+    monkeypatch.setattr(
+        runner, "_spawn", lambda argv, on_finish, **kw: seen.append(argv) or object()
+    )
+
+    assert runner.run_check(allow_slow_mirrors=allow)
+
+    assert len(seen[0]) == (2 if allow else 1)
+    assert (seen[0][1:] == ["--allow-slow-mirrors"]) is allow

@@ -70,13 +70,21 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
   `data/icons/styles/<name>.svg` (`currentColor` stroke). **Tray**: idle →
   palette text colour so it follows the theme, `UPDATES` and `INSTALLING` →
   `#f67400`, which is Breeze's orange and not openSUSE's, chosen to stand out
-  in a panel. Orange means one thing, there are updates, so `TrayState.CHECKING`
+  in a panel, plus a dot in the corner (`updates_badged_icon()`), so the state
+  differs from idle by shape as well as colour, for colour-blind users and
+  monochrome panels. `ERROR` is the idle mark with a red `#da4453` dot
+  (`error_icon()`): red, never orange, since a failed check must not look like
+  "all is well" nor like "there are updates". The dot is cut out of the mark
+  after supersampling (`_add_badge()`), never drawn in the SVG, where the
+  deepening would fatten it. Orange means one thing, there are updates, so `TrayState.CHECKING`
   has **no icon of its own**: `TrayIcon.set_state()` takes the tooltip and the
   state of the menu's "Update now…" from it and then returns, leaving the mark
   saying whatever it knew a moment ago. A check turning the panel orange every
   few hours was attention asked for with nothing to say. The menu item is still
   greyed for `CHECKING`, since that is what stops the tray starting an update
-  while a check holds zypper's lock.
+  while a check holds zypper's lock. The menu opens with a disabled heading
+  (`act_state`) carrying the first line of the tooltip, so the state is
+  readable without hovering.
   **Window, task manager, task switcher** (`window_icon(style)`):
   the same thing the tray shows when idle, so it is white on a dark theme and
   dark on a light one. That is only true because `App._refresh_app_icon()`
@@ -85,32 +93,36 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
   this machine that the title bar follows it: the session is Wayland, KWin
   advertises `xdg_toplevel_icon_manager_v1` and Qt 6.11 implements it, so
   `setWindowIcon()` is what the decoration draws rather than the desktop file.
-  **The title bar cannot draw a half-transparent pixel.** Measured, not
-  assumed: three test windows were given the same mark rendered three ways and
-  the screenshot's pixels dumped. With ordinary antialiasing every partly
-  covered pixel came back *darker than the title bar behind it*, near black,
-  and only the fully opaque ones came through white; with the alpha forced to
-  nothing or all, the mark drew exactly as designed. That, not the artwork, is
-  why three attempts at this icon in a row looked like a smudge. The same
-  probe established the size: the decoration asks for **14px** (a coloured
-  test pixmap at one size proves which buffer it takes), so `_SIZES` starts at
-  12, and without a 14 in it Qt handed over the 16 scaled down, which softened
-  everything again.
-  So the window icon takes its own drawing where a style ships one:
-  `<style>-window.svg` (`_WINDOW_SUFFIX`, `_window_svg()`), rendered with
-  `_render(..., title_bar=True)`, which skips `_DEEPEN` and **hardens** every
-  pixmap up to `_HARDEN_UPTO` (24) to all-or-nothing alpha at `_HARDEN_AT`.
-  Above that it stays smooth, for the task switcher, which composites
-  properly. Only `tumbleweed` ships one: two rings that meet, on a **14-unit
-  grid** so one unit is one pixel. The crossing is gone deliberately — the
-  openSUSE logo and Lucide's `infinity` both draw the mark as a line crossing
-  itself, and at this size the two strokes fuse into a white lump.
+  **The title bar gets a partly transparent pixel's colour wrong.** Measured
+  on 28/11/2026 (KWin 6.8.3, Qt 6.12.0, Breeze) with test windows whose icon
+  is an alpha ramp in four colours, pixels dumped from the screenshot: a pixel
+  of colour C at alpha a comes back, per channel, as
+  `(C + background × (1 − a))` wrapped past 255. Its colour arrives
+  un-premultiplied and is then blended as premultiplied, so white wraps to
+  near black: the "dark smudge" behind every earlier attempt at this icon.
+  Ruled out: Qt's own painting (the same blend in-process is right), the
+  screenshot (a full-screen capture matches), and this machine's translucent
+  title bar (Breeze Dark's opaque one, set on the test window alone through
+  `KDE_COLOR_SCHEME_PATH`, does the same). It happens to alpha already in the
+  pixmap, whether the pixmaps are ours or a theme icon KWin loads by name
+  (KWin prefers the name, `set_name`, over the buffers when it can resolve
+  it); a pixmap KWin scales on the way in blends correctly. The probe also
+  established the size: the decoration asks for **14px**, so `_SIZES` starts
+  at 12, and without a 14 in it Qt handed over the 16 scaled down.
+  The fix is `_premultiply_again()`: every window-icon pixmap up to
+  `_CORRECT_UPTO` (24) has its colour multiplied by its alpha once more, which
+  the faulty step divides back out; verified on the same ramps. If KWin is
+  ever fixed, an edge pixel shows a²·C instead of a·C, a slightly finer line
+  rather than a black one. Above 24 nothing is corrected, for the task manager
+  and switcher. This replaced a 1-bit "hardened" rendering and a separate
+  two-ring `tumbleweed-window.svg`, which were the workaround before the cause
+  was known and looked pixelated. The window icon is now the tray's own
+  drawing in every style (`_render(..., title_bar=True)`), deepened by
   `_DEEPEN` (supersample, then lay the result over itself once or twice at
-  24px and below) stays for everything else, and is what keeps the tray's own
-  artwork from going grey at small sizes. The tray, the settings preview and
-  the launcher all still draw `tumbleweed.svg`. The title bar, the task
-  manager and the task switcher share the one QIcon from `setWindowIcon()`, so
-  they cannot differ.
+  24px and below), which keeps line art from going grey at small sizes. With
+  the colour right, the full Tumbleweed mark reads cleanly at 14px. The title
+  bar, the task manager and the task switcher share the one QIcon from
+  `setWindowIcon()`, so they cannot differ.
   The **launcher entry** is the exception, `data/icons/tumbleweed-updater.svg`,
   which carries a literal `#73ba25` rather than `currentColor`: the launcher is
   handed that file as it is, there is no runtime to tint it in, and
@@ -164,6 +176,49 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
   after every package had installed, so the run was reported as failed and the
   Flatpak steps skipped. Measured on zypper 1.14.101. A user's own shell has
   `less`, which is why `sudo zypper dup` never showed it.
+* **`mirrorspeed.py`** (Qt-free) is "Skip slow download servers" (Settings →
+  Update behaviour, `Prefs.skip_slow_mirrors`, on by default). openSUSE sends
+  each download to one of a few mirrors, and libzypp moves on only when a
+  download *fails*. A mirror that trickles never fails. Measured 28/11/2026:
+  `mirror.waft.cc` sent 3-30 KB/s while the others managed 7-26 MB/s, and held
+  a check for the full 10 minutes of `helper/check`'s refresh timeout and the
+  last file of an update for as long again. libzypp 17.38 can drop a slow
+  transfer, through `download.min_download_speed` +
+  `download.min_download_speed_time`, which are off by default. Measured: the
+  refresh and the dup's parallel preloader both obey them and try the next
+  mirror ("Operation too slow ... trying next mirror"). **If every server is
+  under the minimum**, the refresh fails and the commit aborts with "Some
+  packages could not be provided", having installed nothing; a
+  `--download-only` run even exited 0. Hence a minimum worked out each time,
+  never a fixed one. Both helpers call `run_speed_test()` first. It reads the
+  first 2 MB of the Tumbleweed `primary` list from each mirror in `?mirrorlist`
+  (at most `MAX_SERVERS`), all at once in daemon threads under one 2.5 s
+  deadline, so a stalled server is left behind rather than waited for, and
+  never raises. The minimum is fastest/25 (five parallel downloads share the
+  line), capped at `CEILING` = 256 KB/s, and is not set at all below
+  `SLOW_CONNECTION` (512 KB/s), or for a sample under `MIN_SAMPLE`, which keeps
+  a sign-in page from looking fast. The cap is low because the minimum applies
+  to **every** source, and one without mirrors (VLC, Packman) has nothing to
+  move on to. There is no environment variable for these options; `ZYPP_CONF`
+  is the only per-run route and it **replaces** libzypp's own config parsing,
+  so `zypp_config()` concatenates what libzypp would read (zypp.conf(5), FILES:
+  `/etc/zypp/zypp.conf` else `/usr/etc/zypp/zypp.conf`, then both
+  `zypp.conf.d/*.conf` with `/etc` winning a name, in name order) and appends
+  the minimum. Verified through zypper's log that `multiversion.kernels` is
+  kept. An administrator's own `download.min_download_speed` wins, and the
+  terminal says so (`summary(applied=False)`). **The overnight timer always
+  does this**, since it passes no arguments and cannot read preferences (the
+  user's decision); the GUI passes `--allow-slow-mirrors` (`ALLOW_SLOW_MIRRORS`,
+  stripped by `run-update`'s `_split_own_options()`) when the tickbox is off.
+  The refresh cannot tell "every mirror was under the minimum" from "a server
+  never answered" (both end in `Curl error (28)`, and nothing per mirror is
+  printed), so on any timeout with a minimum in force each helper refreshes
+  once more without it (`timed_out()`). A dead server therefore costs a second
+  try. The dup's output goes straight to the terminal and is not read, so a
+  failed dup with a minimum only prints `_SLOW_SERVERS_HINT`. The test goes
+  direct, not through zypper's proxy: behind a mandatory proxy it fails, which
+  means no minimum. `tests/conftest.py` stubs `run_speed_test` for every test
+  but `test_mirrorspeed.py`, which would otherwise time real mirrors.
 * **`terminal.py`** is a real terminal: `pty_session.py` runs the child on a PTY
   wired to a `QSocketNotifier`; `_Screen` subclasses `pyte.Screen` to keep a
   scrollback deque. `runner.py` drives a queue of steps (zypper dup → flatpak
@@ -194,10 +249,26 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
   `CREEP_TO` (99%), slowing as it goes, driven by `UpdateRunner._creep`. That
   creep is time, not measurement, chosen because a still bar for half a minute
   looked stuck. Only the zypper step is read (`Step.counts_packages`); Flatpak
-  steps keep a moving bar and their label, and so does Cancel ("Stopping the
+  steps keep a moving bar and their label, and so does Stop update ("Stopping the
   update"). Checks keep the small bar beside "Check now". The formats come
   from zypper's source for 1.14.101, not from a captured run, and
   `tests/test_progress.py` says so: the first real update is the test of them.
+* **Window layout** (`mainwindow.py`). The update list has columns Package /
+  Installed / New; `_package_label()` adds the architecture only when it is
+  unusual, and `_add_package_rows()` adds kind headings (`_KIND_TITLES`) only
+  when kinds are mixed, removals first. The System and Flatpak tickboxes sit on
+  the group rows (`_GroupToggle`), which keeps `_chk_system`/`_chk_flatpak`
+  behaving like the QCheckBoxes they replaced. An empty list is replaced by the
+  mark and one line (`_list_stack`, `_empty_list_text()`), and the list is
+  hidden during a run (`_set_running`) so the terminal has the window. There is
+  no menu bar or status bar: a hamburger `QToolButton` (`_menu_btn`, Alt+M opens
+  it) holds the menu, and `_statusbar()` writes to `_note`, a label beside the
+  buttons, cleared after 8 s. `_state_mark` (`_MARK_SIZE`) shows the app's mark
+  beside the headline, drawn by `_refresh_marks()` from `_tray_state()`, which
+  `_emit_state()` also uses, so window and tray cannot disagree. The orange
+  banner's text is `#232629` (5.4:1 against the orange; white measured 2.8:1),
+  set with an explicit `#banner QLabel` rule because the `#banner` rule did not
+  reach the label; the new-version notice is `#1d63d1`.
 * **`app.py`** owns the `QApplication`, single-instance `QLocalServer`, tray,
   window, and `PrivilegedRunner`. `MainWindow.stateChanged` → `TrayIcon`.
 * **`packagekit.py`** (Qt-free) reads `/run/zypp.pid` and waits on it. Measured
@@ -231,8 +302,8 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
   never a case for switching it off (PackageKit's transactions are short, the
   alternative is a hard failure, and nothing is cancelled or killed), and the
   scheduled check could not read the preference anyway, running as root from a
-  timer with no session. `helper/check` now refuses *any* argument, which is
-  simpler than an allow-list of one.
+  timer with no session. `helper/check` refuses every argument except
+  `--allow-slow-mirrors` (see `mirrorspeed.py`), alone.
   `helper/check` puts `still_locked` into `ZypperResult.locked`, which
   `statusfile` carries to the GUI so `MainWindow._render()` can give the orange
   banner its "Wait for it and retry" button (`workers.LockWaiter` keeps the poll
@@ -339,8 +410,8 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
   the dry run still found packages.
   `MainWindow._render_banner()` turns the failures into plain
   language: "software source", never "repository", and the display name, never
-  the alias. **It offers nothing to press** beyond the deferral, because there
-  is nothing left to decide. `SettingsStore.note_unreachable_sources()` /
+  the alias. **For an unreachable source it offers nothing to press** beyond the
+  deferral, because there is nothing left to decide. `SettingsStore.note_unreachable_sources()` /
   `unreachable_since()` remember the day each source first failed (written from
   `apply_zypper_status()`, forgotten the moment a check reaches it again), and
   past `_STALE_SOURCE_DAYS` = 3 the last sentence of `_missing_sources_text()`
@@ -364,8 +435,8 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
   `NEEDS_A_DECISION` plus `_PUT_OFF_A_QUESTION`). `deferred_for()` reads a
   config from before reasons existed as `DEFER_SOURCES`, since that was the
   only thing that could be put off; clearing or expiring the date removes both
-  keys. While a deferral is in force the headline reads "Update check put off
-  until dd/mm/yyyy", `_emit_state()` emits `TrayState.IDLE` so the icon stops
+  keys. While a deferral is in force the headline reads "Next reminder on
+  dd/mm/yyyy", `_emit_state()` emits `TrayState.IDLE` so the icon stops
   looking like there is something to attend to, `app._should_notify()` stays
   quiet, and the banner shrinks to one line with no buttons
   (`_deferred_sources_text()`, or `_DEFERRED_QUESTION`). **A question is hidden
@@ -414,8 +485,9 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
   `_render_banner()` puts them first, orange. `_run_failure` also stops
   `closeEvent()` clearing the log on "on_close", since a failed run keeps its
   log whatever `RESET_AFTER_UPDATE` says.
-  The primary banner button — now only "Wait for it and retry" and "Switch X
-  back on" — is greyed out (`MainWindow._update_banner_button()`) while a
+  The primary banner button — "Wait for it and retry", "Switch X back on", and,
+  for `needs_decision`, "Update now…" (`_on_update_clicked`, since the terminal
+  is where the question is answered) — is greyed out (`MainWindow._update_banner_button()`) while a
   check, an update or another source change is running: a check starts by
   itself as soon as an update finishes and holds zypp's lock for half a minute,
   and `zypper modifyrepo` arriving in that window came back with zypper's own
@@ -544,8 +616,8 @@ the source tarball. See `promo/README.md`.
 
 * GUI modules may import Qt freely; `sources.py`, `statusfile.py`,
   `intervals.py`, `dupargs.py`, `paths.py`, `snapshots.py`, `packagekit.py`,
-  `autostart.py`, `repos.py`, `progress.py`, `termthemes.py`, `konsole.py`
-  must stay Qt-free (imported by the root helpers, by both the dialog and
+  `autostart.py`, `repos.py`, `progress.py`, `mirrorspeed.py`,
+  `termthemes.py`, `konsole.py` must stay Qt-free (imported by the root helpers, by both the dialog and
   `app.py`, or kept so to be testable without a display).
 * Anything the user reads about a failure is written for someone who has never
   heard of a repository: no "repository", "metadata", "refresh" or exit codes
@@ -564,8 +636,8 @@ the source tarball. See `promo/README.md`.
   closes, turns them into one `termthemes.Appearance` with
   `settings.appearance_from_prefs()`, and pushes that into
   `TerminalWidget.apply_appearance()` (which reflows the pyte grid for the new
-  font metrics) and into the update list's font/palette via
-  `MainWindow._apply_list_appearance()`, so the list matches the terminal.
+  font metrics). The update list does not take it: it uses the system theme and
+  fonts, and only the terminal follows the user's terminal appearance.
 * **Terminal themes** (`termthemes.py`, `konsole.py`). A theme is a
   background, a text colour and the 16 ANSI colours, by pyte's names
   (`ANSI_NAMES`; "brown" is yellow); `TerminalWidget` looks them up per widget

@@ -49,13 +49,13 @@ export function build(el) {
     <div class="menubar">Menu</div>
     <div class="content">
       <div class="headline">0 updates available</div>
-      <div class="subline">Last checked just now · 231.0 MiB to download · uses 229.6 MiB more disk space</div>
+      <div class="subline">Last checked just now · 242 MB to download · uses 241 MB more disk space</div>
       <div class="check"><span class="box on"></span>System updates</div>
       <div class="check dim"><span class="box"></span>Flatpak updates</div>
       <div class="tree">
         <div class="thead"><div>Package</div><div>Change</div><div>Details</div></div>
         <div class="rows">
-          <div class="row group"><div class="pkg">⌄&nbsp;&nbsp;System updates: 36 packages</div><div></div><div></div></div>
+          <div class="row group"><div class="pkg">⌄&nbsp;&nbsp;System packages (36)</div><div></div><div></div></div>
           ${ROWS.map((r) => `<div class="row"><div class="pkg">${r[0]}</div><div>${r[1]}</div><div>${r[2]}</div></div>`).join('')}
         </div>
       </div>

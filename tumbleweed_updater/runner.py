@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from .paths import HELPER_RUN_UPDATE, resolve_helper
+from .mirrorspeed import ALLOW_SLOW_MIRRORS
 from .progress import Phase, ZypperProgress, describe, finishing_permille
 from .pty_session import PtySession
 
@@ -98,11 +99,16 @@ class UpdateRunner(QObject):
         do_flatpak_system: bool = False,
         do_flatpak_user: bool = False,
         flatpak_yes: bool = False,
+        allow_slow_mirrors: bool = False,
     ) -> list[Step]:
         steps: list[Step] = []
         yes = ["-y"] if flatpak_yes else []
         if do_zypper:
             argv = ["pkexec", resolve_helper(HELPER_RUN_UPDATE)]
+            # The helper strips its own options only while they lead, so this
+            # and --cleanup both go before the dup args.
+            if allow_slow_mirrors:
+                argv.append(ALLOW_SLOW_MIRRORS)
             if cleanup:
                 argv.append("--cleanup")
             argv += dup_args or []

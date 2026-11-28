@@ -12,7 +12,7 @@ from datetime import date, timedelta
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QEventLoop, QObject, QTimer, Signal
+from PySide6.QtCore import QEventLoop, QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from tumbleweed_updater import dialogs
@@ -60,7 +60,8 @@ class _StubPrivileged(QObject):
     def repos_running(self) -> bool:
         return False
 
-    def run_check(self) -> bool:
+    def run_check(self, allow_slow_mirrors: bool = False) -> bool:
+        self.last_allow_slow_mirrors = allow_slow_mirrors
         self.checks_started += 1
         return True
 
@@ -646,6 +647,11 @@ def _ready_to_update(win, **kwargs):
 
 def _start_update(win, monkeypatch):
     """Press "Update now" and return the argv of the zypper step."""
+    return _start_update_from(win, monkeypatch, win._btn_update)
+
+
+def _start_update_from(win, monkeypatch, button):
+    """Press *button* and return the argv of the zypper step it started."""
     started = {}
     monkeypatch.setattr(
         type(win._runner), "start", lambda self, steps: started.setdefault(
@@ -657,7 +663,7 @@ def _start_update(win, monkeypatch):
         raise AssertionError("asked the user a question")
 
     monkeypatch.setattr(QMessageBox, "exec", never)
-    win._btn_update.click()
+    button.click()
     steps = started.get("steps")
     return steps[0].argv if steps else None
 
@@ -882,7 +888,7 @@ def test_putting_it_off_stores_tomorrow_and_says_so(window):
 
     assert SettingsStore().deferred_until() == date.today() + timedelta(days=1)
     assert SettingsStore().deferred_for() == DEFER_SOURCES
-    assert window._headline.text() == f"Update check put off until {_tomorrow()}"
+    assert window._headline.text() == f"Next reminder on {_tomorrow()}"
 
 
 def test_a_source_can_be_put_off_for_a_week(window):
@@ -891,7 +897,7 @@ def test_a_source_can_be_put_off_for_a_week(window):
 
     assert SettingsStore().deferred_until() == date.today() + timedelta(days=7)
     assert SettingsStore().deferred_for() == DEFER_SOURCES
-    assert window._headline.text() == f"Update check put off until {_in_a_week()}"
+    assert window._headline.text() == f"Next reminder on {_in_a_week()}"
 
 
 def test_putting_it_off_takes_the_tray_back_to_idle(window):
@@ -902,7 +908,7 @@ def test_putting_it_off_takes_the_tray_back_to_idle(window):
 
     state, tooltip = seen[-1]
     assert state is TrayState.IDLE
-    assert tooltip == f"Update check put off until {_tomorrow()}"
+    assert tooltip == f"Next reminder on {_tomorrow()}"
 
 
 def test_the_banner_shrinks_to_one_line_once_it_is_put_off(window):
@@ -957,7 +963,7 @@ def test_a_check_that_still_fails_keeps_it(window):
     _apply(window, packages=_some_packages(42), failed_repos=[("vlc", "VLC")])
 
     assert SettingsStore().deferred_until() is not None
-    assert window._headline.text() == f"Update check put off until {_tomorrow()}"
+    assert window._headline.text() == f"Next reminder on {_tomorrow()}"
 
 
 def test_a_failed_check_is_not_hidden_behind_a_deferral(window):
@@ -1153,8 +1159,8 @@ def test_a_question_offers_both_ways_to_put_it_off(window):
     assert window._banner_btn_week.text() == "Remind me in a week"
     # Still plain: nothing is wrong with this computer.
     assert "#f67400" not in window._banner.styleSheet()
-    # The one primary button stays free; the way on is the update button.
-    assert _banner_button(window) == ""
+    # The primary button is the update itself, the way to answer it now.
+    assert _banner_button(window) == "Update now…"
 
 
 def test_a_question_put_off_until_tomorrow_stores_the_reason(window):
@@ -1179,9 +1185,9 @@ def test_a_question_that_is_put_off_goes_quiet_but_stays_answerable(window):
     _apply(window, needs_decision=True)
     _defer_for_a_week(window)
 
-    assert window._headline.text() == f"Update check put off until {_in_a_week()}"
+    assert window._headline.text() == f"Next reminder on {_in_a_week()}"
     assert seen[-1] == (
-        TrayState.IDLE, f"Update check put off until {_in_a_week()}"
+        TrayState.IDLE, f"Next reminder on {_in_a_week()}"
     )
     assert window._banner_label.text() == _DEFERRED_QUESTION
     assert not _the_remind_buttons_are_showing(window)
@@ -1197,7 +1203,7 @@ def test_a_check_that_still_has_the_question_keeps_it_put_off(window):
     _apply(window, needs_decision=True)
 
     assert SettingsStore().deferred_for() == DEFER_QUESTION
-    assert window._headline.text() == f"Update check put off until {_in_a_week()}"
+    assert window._headline.text() == f"Next reminder on {_in_a_week()}"
 
 
 def test_a_check_with_packages_lifts_a_put_off_question(window):
@@ -1401,3 +1407,123 @@ def test_flatpak_asks_nothing_when_zypper_asks_nothing(
     assert [("-y" in s.argv) for s in steps] == [no_confirm, no_confirm]
     note = "Flatpak apps update without asking to confirm"
     assert (note in window._terminal.buffer_text()) is no_confirm
+
+
+# --------------------------------------------------------------------------- #
+# The list: columns, kinds and the tickbox on the group row
+
+
+def _rows(item):
+    return [item.child(i) for i in range(item.childCount())]
+
+
+def test_a_mixed_list_gets_a_heading_per_kind_with_removals_first(window):
+    window.apply_zypper_status(UpdateStatus(zypper=ZypperResult(packages=[
+        Package("firefox", Action.UPGRADE, "146.0", "145.0", "x86_64"),
+        Package("yast2-packager", Action.REMOVE, "", "5.0.12", "noarch"),
+        Package("libavcodec62", Action.INSTALL, "8.0.1", "", "x86_64"),
+    ])))
+    group = window._tree.topLevelItem(0)
+    assert group.text(0) == "System packages (3)"
+    kinds = [row.text(0) for row in _rows(group)]
+    assert kinds == ["To be removed (1)", "To be installed (1)", "To be updated (1)"]
+    removed = _rows(group)[0].child(0)
+    assert [removed.text(i) for i in range(3)] == ["yast2-packager", "5.0.12", ""]
+    updated = _rows(group)[2].child(0)
+    assert [updated.text(i) for i in range(3)] == ["firefox", "145.0", "146.0"]
+
+
+def test_a_list_of_only_updates_stays_flat_and_names_odd_architectures(window):
+    window.apply_zypper_status(UpdateStatus(zypper=ZypperResult(packages=[
+        Package("mesa", Action.UPGRADE, "25.3.1", "25.3.0", "x86_64"),
+        Package("wine-32bit", Action.UPGRADE, "10.1", "10.0", "i586"),
+        Package("kernel-default", Action.UPGRADE, "6.18.2", "6.18.1", "x86_64"),
+    ])))
+    names = [row.text(0) for row in _rows(window._tree.topLevelItem(0))]
+    assert names == ["mesa", "wine-32bit (i586)", "kernel-default"]
+
+
+def test_unticking_the_group_row_turns_the_update_button_off(window):
+    _ready_to_update(window)
+    assert window._btn_update.isEnabled()
+    group = window._tree.topLevelItem(0)
+    group.setCheckState(0, Qt.Unchecked)
+    assert not window._chk_system.isChecked()
+    assert not window._btn_update.isEnabled()
+    # A fresh check keeps the choice, as the old tickbox did.
+    _apply(window, packages=_some_packages(43))
+    assert window._tree.topLevelItem(0).checkState(0) == Qt.Unchecked
+
+
+def test_nothing_to_list_shows_a_quiet_line_instead_of_an_empty_table(window):
+    window.apply_zypper_status(
+        UpdateStatus(zypper=ZypperResult(), generated="2026-11-27T10:00:00+00:00")
+    )
+    assert window._list_stack.currentIndex() == 1
+    assert window._empty_text.text() == "Nothing to install."
+    _ready_to_update(window)
+    assert window._list_stack.currentIndex() == 0
+
+
+def test_the_question_banner_offers_the_update_that_answers_it(window, monkeypatch):
+    _apply(window, needs_decision=True)
+    assert _banner_button(window) == "Update now…"
+    assert window._banner_btn.isEnabled()
+    argv = _start_update_from(window, monkeypatch, window._banner_btn)
+    assert argv is not None and "-y" not in argv
+
+
+def test_the_mark_beside_the_headline_follows_the_tray_state(window):
+    _ready_to_update(window)
+    assert window._mark_state is TrayState.UPDATES
+    assert not window._state_mark.pixmap().isNull()
+    window.apply_zypper_status(UpdateStatus(zypper=ZypperResult(error="boom")))
+    assert window._mark_state is TrayState.ERROR
+    window.apply_zypper_status(
+        UpdateStatus(zypper=ZypperResult(), generated="2026-11-27T10:00:00+00:00")
+    )
+    assert window._mark_state is TrayState.IDLE
+
+
+def test_the_list_steps_aside_while_an_update_runs(window):
+    _ready_to_update(window)
+    window._set_running(True)
+    assert not window._splitter.widget(0).isVisibleTo(window._splitter)
+    window._set_running(False)
+    assert window._splitter.widget(0).isVisibleTo(window._splitter)
+
+
+def test_the_tray_says_up_to_date_in_the_headline_s_words(window):
+    seen = []
+    window.stateChanged.connect(lambda state, tip: seen.append((state, tip)))
+    _apply(window, packages=[])
+
+    assert seen[-1] == (TrayState.IDLE, window._headline.text())
+    assert window._headline.text() == "Your system is up to date"
+
+
+def test_the_menu_lists_snapshots_first_and_quit_last(window):
+    texts = [a.text() for a in window._menu_btn.menu().actions() if not a.isSeparator()]
+    assert texts == ["Snapshots…", "Settings…", "About Tumbleweed Updater", "Quit"]
+
+
+# True last: QSettings keeps the first config path it saw for the whole run,
+# so what this saves outlives the test, and the default is what to leave behind.
+@pytest.mark.parametrize("skip", [False, True])
+def test_the_slow_server_preference_reaches_the_check_and_the_update(
+    window, monkeypatch, skip
+):
+    SettingsStore().save(replace(SettingsStore().load(), skip_slow_mirrors=skip))
+    window._start_check(clear_deferral=False)
+    assert window._privileged.last_allow_slow_mirrors is (not skip)
+
+    _ready_to_update(window)
+    seen = {}
+    monkeypatch.setattr(
+        type(window._runner), "start", lambda self, s: seen.setdefault("s", s)
+    )
+    window._on_update_clicked()
+    argv = seen["s"][0].argv
+    assert ("--allow-slow-mirrors" in argv) is (not skip)
+    note = "Wait for slow download servers instead of moving on"
+    assert (note in window._terminal.buffer_text()) is (not skip)

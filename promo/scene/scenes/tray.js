@@ -33,7 +33,7 @@ export function build(el, shared) {
         <span style="width:36px;height:18px;color:#f67400;display:inline-block">${logoSvg(shared)}</span>
         <span style="font-weight:700;color:#fcfcfc">Tumbleweed Updater</span><span>· Just now</span>
       </div>
-      <div style="margin-top:14px;font-size:26px">36 updates available.</div>
+      <div style="margin-top:14px;font-size:26px">36 updates available</div>
       <div style="margin-top:18px;height:3px;border-radius:2px;background:rgba(255,255,255,.1);overflow:hidden">
         <div class="bar" style="height:100%;width:100%;background:#f67400;transform-origin:0 50%"></div>
       </div>

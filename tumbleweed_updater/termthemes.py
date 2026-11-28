@@ -31,7 +31,7 @@ class Theme:
 
 @dataclass(frozen=True)
 class Appearance:
-    """Everything the terminal and the update list need to draw themselves."""
+    """Everything the terminal needs to draw itself."""
 
     font_family: str  # "" for the system fixed-width font
     font_size: int | None  # None for the system fixed-width font's own size

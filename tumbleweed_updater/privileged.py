@@ -26,6 +26,7 @@ from __future__ import annotations
 from PySide6.QtCore import QObject, QProcess, Signal
 
 from . import intervals, repos
+from .mirrorspeed import ALLOW_SLOW_MIRRORS
 from .paths import (
     HELPER_CHECK,
     HELPER_REPOS,
@@ -155,18 +156,20 @@ class PrivilegedRunner(QObject):
     def repos_running(self) -> bool:
         return self._repos_proc is not None
 
-    def run_check(self) -> bool:
+    def run_check(self, allow_slow_mirrors: bool = False) -> bool:
         """Start a check. False if one is already in flight.
 
-        No arguments: the helper takes none, and waiting for the package lock
-        is what it always does. It used to be a preference, which was a switch
-        whose only sensible setting was on - and one the scheduled check could
-        not read anyway, running as root from a timer with no session.
+        The helper takes exactly one optional option, ``--allow-slow-mirrors``,
+        which stops it moving on from slow download servers. The scheduled
+        check runs with none and so always skips them: a timer running as root
+        cannot read this user's preferences. Waiting for the package lock is
+        always done, and is not an option.
         """
         if self._check_proc is not None:
             return False
         self._check_proc = self._spawn(
-            [resolve_helper(HELPER_CHECK)],
+            [resolve_helper(HELPER_CHECK)]
+            + ([ALLOW_SLOW_MIRRORS] if allow_slow_mirrors else []),
             lambda ok, msg: self._done("_check_proc", self.checkFinished, ok, msg),
         )
         return True

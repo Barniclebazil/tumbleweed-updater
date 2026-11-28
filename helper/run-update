@@ -69,7 +69,7 @@ _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if os.path.isdir(os.path.join(_REPO, "tumbleweed_updater")):
     sys.path.insert(0, _REPO)
 
-from tumbleweed_updater import packagekit, repos, sources  # noqa: E402
+from tumbleweed_updater import mirrorspeed, packagekit, repos, sources  # noqa: E402
 from tumbleweed_updater.dupargs import unknown_args  # noqa: E402
 from tumbleweed_updater.paths import HELPER_CHECK, resolve_helper  # noqa: E402
 
@@ -81,6 +81,14 @@ _OUR_CHECK = tuple({resolve_helper(HELPER_CHECK), HELPER_CHECK})
 
 # 0 = ok, 102 = reboot needed, 103 = restart needed - all successful upgrades.
 _OK_EXITS = (0, 102, 103)
+
+# Printed when an upgrade that skipped slow servers fails. If every server fell
+# under the minimum at once, libzypp gives up on the packages ("Some packages
+# could not be provided") rather than waiting.
+_SLOW_SERVERS_HINT = (
+    'If the lines above say "Operation too slow" for every server, untick '
+    '"Skip slow download servers" in Settings and update again.'
+)
 
 # Printed rather than paged, so an update message lands in the scrollback. Not
 # plain "cat": zypper checks whether the pager is less by taking the last four
@@ -225,7 +233,7 @@ def _upgrade(args: list[str], *, no_refresh: bool = False) -> int:
 # dupargs, so that the allow-list only ever sees things it is meant to judge.
 # Matched as exact strings and only while they lead, since polkit pins the path
 # of this script and nothing about its arguments.
-_OWN_OPTIONS = ("--cleanup",)
+_OWN_OPTIONS = ("--cleanup", mirrorspeed.ALLOW_SLOW_MIRRORS)
 
 
 def _split_own_options(args: list[str]) -> tuple[set[str], list[str]]:
@@ -278,6 +286,7 @@ def main() -> int:
 
     mine, args = _split_own_options(sys.argv[1:])
     cleanup = "--cleanup" in mine
+    skip_slow = mirrorspeed.ALLOW_SLOW_MIRRORS not in mine
 
     rejected = unknown_args(args)
     if rejected:
@@ -325,8 +334,47 @@ def main() -> int:
         # printed here, and the user is watching a live terminal.
         _heading(detail)
 
+    # After the wait for the lock, which can be long, so that the test says
+    # something about the connection as it is now.
+    speed = mirrorspeed.SpeedTest()
+    if skip_slow:
+        _heading("Testing how fast the download servers are")
+        speed = mirrorspeed.run_speed_test()
+
+    # ZYPP_CONF goes into this process's environment because every zypper
+    # below inherits it from here: the refresh, the upgrade and zypper clean.
+    # pkexec clears the environment, so a ZYPP_CONF seen below is ours, and
+    # _refresh_and_upgrade() reads its presence as "a minimum is in force".
+    with mirrorspeed.zypp_env(speed) as extra_env:
+        if skip_slow:
+            _heading(mirrorspeed.summary(speed, applied=bool(extra_env)))
+        os.environ.update(extra_env)
+        try:
+            return _refresh_and_upgrade(args, cleanup=cleanup)
+        finally:
+            for key in extra_env:
+                os.environ.pop(key, None)
+
+
+def _refresh_and_upgrade(args: list[str], *, cleanup: bool) -> int:
+    """The refresh, the dup and the clean-up, in this process's environment."""
     _heading("Checking for new versions")
     rc, refresh_output = _run_teed(["zypper", "refresh"])
+    if (
+        rc != 0
+        and "ZYPP_CONF" in os.environ
+        and mirrorspeed.timed_out(refresh_output)
+    ):
+        # The minimum is a small fraction of what the fastest server managed
+        # seconds ago, so it failing every server should not happen; if it
+        # does, without it this is the refresh as it always was. A server that
+        # never answers looks the same in the output and costs this retry too.
+        _heading(
+            "A download timed out. Checking again, this time waiting for slow "
+            "servers."
+        )
+        del os.environ["ZYPP_CONF"]
+        rc, refresh_output = _run_teed(["zypper", "refresh"])
     if rc == sources.ZYPPER_EXIT_ZYPP_LOCKED:
         # Nothing else can run either, so there is no point going on.
         return rc
@@ -348,6 +396,12 @@ def main() -> int:
     rc = _upgrade(args, no_refresh=rc != 0)
     if rc not in _OK_EXITS and missing:
         _heading(_stopped_by(missing))
+    if rc not in _OK_EXITS and "ZYPP_CONF" in os.environ:
+        # The upgrade's own output cannot be read here (it goes straight to
+        # the terminal, which the user may be typing into), so this cannot
+        # tell whether slow servers were the cause. It only says what to try
+        # if they were.
+        _heading(_SLOW_SERVERS_HINT)
     if rc not in _OK_EXITS:
         return rc
 

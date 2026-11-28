@@ -327,3 +327,22 @@ def test_the_window_names_only_itself(app, store):
     dialog = SettingsDialog(store, _StubRunner())
     assert dialog.windowTitle() == "Settings"
     dialog.close()
+
+
+def test_skip_slow_servers_tickbox_reflects_and_saves_the_preference(app, store):
+    from dataclasses import replace
+
+    store.save(replace(store.load(), skip_slow_mirrors=True))
+    dialog = SettingsDialog(store, _StubRunner())
+    assert dialog._skip_slow.isChecked()
+    # Unticked and saved, then ticked again below, so the default is what
+    # later tests find: QSettings keeps one config path for the whole run.
+    dialog._skip_slow.setChecked(False)
+    dialog._save()
+    assert store.load().skip_slow_mirrors is False
+    dialog.close()
+
+    store.save(replace(store.load(), skip_slow_mirrors=True))
+    dialog = SettingsDialog(store, _StubRunner())
+    assert dialog._skip_slow.isChecked()
+    dialog.close()

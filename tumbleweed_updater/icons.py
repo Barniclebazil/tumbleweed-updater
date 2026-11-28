@@ -8,9 +8,9 @@ follows a light or dark Plasma theme, and "updates available" takes an orange
 that stands out regardless of theme.
 
 The window, task manager and task switcher show the same idle icon as the tray,
-so the app looks the same wherever it appears. See window_icon(). They ask for
-it much smaller than the tray does, which is why _one_size() renders it the way
-it does.
+so the app looks the same wherever it appears. See window_icon(). The title
+bar asks for it at 14px and gets the colour of a partly transparent pixel
+wrong, which is what _CORRECT_UPTO is about.
 
 The launcher entry is the exception: data/icons/tumbleweed-updater.svg carries
 a literal colour, because the launcher is handed that file as it is and has no
@@ -19,7 +19,7 @@ runtime to tint it in.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QByteArray, QRectF, Qt
+from PySide6.QtCore import QByteArray, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QGuiApplication, QImage, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
@@ -50,30 +50,44 @@ _SUPERSAMPLE = 4
 # cover whole pixels, and deepening there would only harden the edges.
 _DEEPEN = ((20, 2), (24, 1))
 
-# The title bar cannot draw a half-transparent pixel. Measured here by giving
-# three test windows the same mark rendered three ways and dumping the pixels
-# of a screenshot: with ordinary antialiasing every partly covered pixel came
-# back *darker* than the title bar behind it, near black, and only the fully
-# opaque ones came through white; with the alpha forced to nothing or all, the
-# mark drew exactly as designed. That is why every drawing tried in this
-# window looked like a smudge, whatever the artwork was. So a title-bar
-# drawing has its edges hardened at the sizes a decoration asks for, which is
-# also how a small icon would be hinted by hand. Above this the smooth
-# rendering stays, for the task switcher, which composites properly.
-_HARDEN_UPTO = 24
-# Alpha at or above this survives the hardening; below it goes. Somewhere near
-# half a pixel of coverage, which keeps the geometry the drawing describes.
-_HARDEN_AT = 110
-
-# A style may ship a second drawing for the window icon, <style>-window.svg,
-# for the case deepening cannot fix: artwork whose detail is finer than the
-# 14px the decoration asks for. Only "tumbleweed" has one, and the file says
-# why. The tray, the settings preview and the launcher never look for it.
-_WINDOW_SUFFIX = "-window"
+# The title bar gets the colour of a partly transparent pixel wrong, and this
+# is how far up the window icon's pixmaps are corrected for it. Measured on
+# 28/11/2026 (KWin 6.8.3, Qt 6.12.0, Breeze) by giving test windows an icon
+# whose alpha climbs from nothing to all across its width, in white, red,
+# green and blue, and dumping the screenshot's pixels: a pixel of colour C at
+# alpha a came back, channel by channel, as (C + background * (1 - a)) wrapped
+# round past 255. Its colour reaches the title bar un-premultiplied and is
+# then blended as if it were premultiplied, so white wraps round to near
+# black, which is the dark smudge every earlier attempt at this icon ran into.
+# Pixels at alpha 0 and 255 come through exactly. It is not in Qt's own
+# painting (the same blend done in-process is right), the screenshot is not
+# lying (a full-screen capture matches), and it is not the translucent title
+# bar of this machine's colour scheme (Breeze Dark's opaque one does the
+# same). It happens wherever the icon comes from, our pixmaps or a theme icon
+# KWin loads by name, but only to alpha already in the pixmap: a pixmap
+# KWin scales on the way in blends correctly.
+# _premultiply_again() is the correction: the faulty step divides by alpha,
+# so multiplying by it once more beforehand leaves exactly the right value,
+# measured on the same ramps. Should KWin be fixed, an edge pixel shows
+# a*a*C instead of a*C: a slightly finer line, never a black one. Above this
+# size nothing is corrected, since the decoration asks for 14 and the task
+# manager and switcher, which ask for more, were seen to draw correctly.
+_CORRECT_UPTO = 24
 
 # Breeze's orange, not openSUSE's - picked to stand out in a Plasma panel
 # whatever the theme, which is the tray's whole job here.
 _ATTENTION = "#f67400"
+# Breeze's negative red, for the tray's badge when a check failed. Orange keeps
+# meaning one thing, there are updates, so a failure needs a colour of its own.
+_FAILURE = "#da4453"
+# The badge is this fraction of the icon's width across, and sits in the
+# top-right corner. A third is the smallest that still reads as a dot at the
+# panel's 22px, where the mark's own arrows have already merged into the line.
+_BADGE_SHARE = 1 / 3
+# The ring cut out of the mark around the badge, as a fraction of the icon's
+# width, but never less than one whole pixel: a thinner gap fills in at 16px
+# and the dot merges with the strokes it sits beside.
+_BADGE_GAP_SHARE = 1 / 16
 # openSUSE green, as used by openSUSE-distributor-logo.svg, the Welcome app and
 # the YaST icons. Nothing here paints with it: data/icons/tumbleweed-updater.svg
 # carries the value itself, since the launcher is handed that file as it is and
@@ -96,49 +110,61 @@ def _style_svg(style: str) -> str | None:
     return _read(style_icon_file(style)) or _read(style_icon_file(DEFAULT_ICON_STYLE))
 
 
-def _window_svg(style: str) -> tuple[str | None, bool]:
-    """The drawing the window icon uses, and whether it is a title-bar one.
-
-    The style's own title-bar drawing if it has one, otherwise the same file
-    the tray draws. The flag matters because a title-bar drawing is made for
-    the 14px the decoration asks for and is rendered as drawn, while artwork
-    that was not needs the deepening _one_size() does.
-    """
-    own = _read(style_icon_file(f"{style}{_WINDOW_SUFFIX}"))
-    if own:
-        return own, True
-    for name in (style, f"{DEFAULT_ICON_STYLE}{_WINDOW_SUFFIX}", DEFAULT_ICON_STYLE):
-        svg = _read(style_icon_file(name))
-        if svg:
-            return svg, name.endswith(_WINDOW_SUFFIX)
-    return None, False
-
-
-def _passes(size: int, deepen: bool = True) -> int:
+def _passes(size: int) -> int:
     """How many extra passes a pixmap of *size* gets. See _DEEPEN."""
-    if not deepen:
-        return 0
     for limit, passes in _DEEPEN:
         if size <= limit:
             return passes
     return 0
 
 
-def _harden(image: QImage, size: int) -> QImage:
-    """Round every pixel's alpha to nothing or all. See _HARDEN_UPTO."""
-    image = image.convertToFormat(QImage.Format_ARGB32)
-    for y in range(size):
-        for x in range(size):
-            colour = image.pixelColor(x, y)
-            colour.setAlpha(255 if colour.alpha() >= _HARDEN_AT else 0)
-            image.setPixelColor(x, y, colour)
-    return image
+def _premultiply_again(image: QImage) -> QImage:
+    """Multiply every pixel's colour by its alpha a second time.
+
+    The premultiplied bytes are relabelled as straight colour and converted
+    back, which is that multiplication done by Qt. See _CORRECT_UPTO for why
+    the title bar needs it. Pixels at alpha 0 and 255 are unchanged.
+    """
+    image = image.convertToFormat(QImage.Format_ARGB32_Premultiplied)
+    image.reinterpretAsFormat(QImage.Format_ARGB32)
+    return image.convertToFormat(QImage.Format_ARGB32_Premultiplied)
+
+
+def _add_badge(image: QImage, size: int, color: QColor) -> None:
+    """Paint a filled dot in the top-right corner of *image*, in place.
+
+    A slightly larger circle is cleared first, so a thin ring of the mark is
+    cut away around the dot and the two stay apart at 16-22px. This runs after
+    the mark has been supersampled and deepened, never inside the SVG: the
+    deepening would otherwise fatten the dot and fill in the gap.
+    """
+    radius = size * _BADGE_SHARE / 2
+    gap = max(1.0, size * _BADGE_GAP_SHARE)
+    # Centred so the knocked-out ring just touches the corner of the icon.
+    centre = QPointF(size - radius - gap, radius + gap)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setPen(Qt.NoPen)
+    painter.setCompositionMode(QPainter.CompositionMode_Clear)
+    painter.drawEllipse(centre, radius + gap, radius + gap)
+    painter.setCompositionMode(QPainter.CompositionMode_SourceOver)
+    painter.setBrush(color)
+    painter.drawEllipse(centre, radius, radius)
+    painter.end()
 
 
 def _one_size(
-    renderer: QSvgRenderer, size: int, deepen: bool = True, harden: bool = False
+    renderer: QSvgRenderer,
+    size: int,
+    title_bar: bool = False,
+    badge: QColor | None = None,
 ) -> QPixmap:
-    """One pixmap: supersampled, scaled down, then deepened or hardened."""
+    """One pixmap: supersampled, scaled down, then deepened.
+
+    *title_bar* corrects the colour of a small pixmap for the window icon, see
+    _CORRECT_UPTO. *badge*, if given, is the colour of a dot added last. See
+    _add_badge().
+    """
     big = size * _SUPERSAMPLE
     image = QImage(big, big, QImage.Format_ARGB32_Premultiplied)
     image.fill(Qt.transparent)
@@ -148,9 +174,7 @@ def _one_size(
     painter.end()
 
     image = image.scaled(size, size, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-    if harden and size <= _HARDEN_UPTO:
-        return QPixmap.fromImage(_harden(image, size))
-    passes = _passes(size, deepen)
+    passes = _passes(size)
     if passes:
         # A real copy, not a reference: Qt cannot use an image as the source
         # while painting on it.
@@ -159,24 +183,33 @@ def _one_size(
         for _ in range(passes):
             painter.drawImage(0, 0, source)
         painter.end()
+    if badge is not None:
+        _add_badge(image, size, badge)
+    if title_bar and size <= _CORRECT_UPTO:
+        image = _premultiply_again(image)
     return QPixmap.fromImage(image)
 
 
-def _render(svg_text: str, color: QColor, title_bar: bool = False) -> QIcon:
+def _render(
+    svg_text: str,
+    color: QColor,
+    title_bar: bool = False,
+    badge: QColor | None = None,
+) -> QIcon:
     """Rasterise *svg_text* at every size the desktop is likely to ask for.
 
     *color* substitutes the SVG's currentColor, which is how both the tray and
-    the window icon follow the Plasma theme. *title_bar* is for a drawing made
-    for the size a decoration asks for: it is rendered as drawn rather than
-    deepened (see _DEEPEN), and its small sizes are hardened (see
-    _HARDEN_UPTO, which is the one that actually made this legible).
+    the window icon follow the Plasma theme. *title_bar* is for the window
+    icon, whose small sizes are corrected for the title bar (see
+    _CORRECT_UPTO). *badge* adds a dot in that colour to every size, for the
+    tray (see _add_badge).
     """
     data = QByteArray(svg_text.replace("currentColor", color.name()).encode("utf-8"))
     renderer = QSvgRenderer(data)
     icon = QIcon()
     for size in _SIZES:
         icon.addPixmap(
-            _one_size(renderer, size, deepen=not title_bar, harden=title_bar)
+            _one_size(renderer, size, title_bar=title_bar, badge=badge)
         )
     return icon
 
@@ -195,6 +228,28 @@ def updates_icon(style: str) -> QIcon:
     return _render(svg, QColor(_ATTENTION)) if svg else _fallback()
 
 
+def updates_badged_icon(style: str) -> QIcon:
+    """The tray's "updates waiting": the orange mark plus an orange dot.
+
+    The dot is there so the state differs from idle by shape as well as by
+    colour, which a colour-blind user or a monochrome panel theme needs.
+    """
+    svg = _style_svg(style)
+    if not svg:
+        return _fallback()
+    attention = QColor(_ATTENTION)
+    return _render(svg, attention, badge=attention)
+
+
+def error_icon(style: str, color: QColor) -> QIcon:
+    """The tray's "the check failed": the idle mark plus a red dot.
+
+    Red, never orange: orange means there are updates and nothing else.
+    """
+    svg = _style_svg(style)
+    return _render(svg, color, badge=QColor(_FAILURE)) if svg else _fallback()
+
+
 def window_icon(style: str = DEFAULT_ICON_STYLE) -> QIcon:
     """The title bar, the task manager and the task switcher.
 
@@ -203,14 +258,15 @@ def window_icon(style: str = DEFAULT_ICON_STYLE) -> QIcon:
     the colour scheme changes, which is App._refresh_app_icon()'s job - a
     palette read once at startup is not theme-following, it is just a colour.
 
-    The drawing is the tray's, unless the style ships a title-bar one of its
-    own: see _WINDOW_SUFFIX. These three places share a single QIcon, the one
-    handed to setWindowIcon(), so they cannot differ from each other.
+    The drawing is the tray's, deepened the same way, with its small sizes
+    corrected for the title bar (see _CORRECT_UPTO). These three places share
+    a single QIcon, the one handed to setWindowIcon(), so they cannot differ
+    from each other.
     """
-    svg, drawn_for_the_title_bar = _window_svg(style)
+    svg = _style_svg(style)
     if not svg:
         return _fallback()
-    return _render(svg, text_color(), title_bar=drawn_for_the_title_bar)
+    return _render(svg, text_color(), title_bar=True)
 
 
 def text_color() -> QColor:

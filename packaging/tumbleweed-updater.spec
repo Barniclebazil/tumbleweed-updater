@@ -3,7 +3,7 @@
 #
 
 Name:           tumbleweed-updater
-Version:        0.14.1
+Version:        0.15.0
 Release:        0
 Summary:        Tray-based update manager for openSUSE Tumbleweed on KDE
 License:        GPL-3.0-or-later
@@ -72,6 +72,9 @@ DESTDIR=%{buildroot} PREFIX=%{_prefix} SITELIB=%{python3_sitelib} \
 %{_datadir}/applications/org.opensuse.TumbleweedUpdater.desktop
 
 %changelog
+* Sat Nov 28 2026 Barrie O'Neill Williams <barrie.oneill.williams@gmail.com> - 0.15.0
+- The window has been redesigned and now shows each package's installed and new version. The tray icon shows a dot when updates are waiting and a red dot when a check has failed. Download servers that are far slower than the rest are now skipped.
+
 * Sun Oct 25 2026 Barrie O'Neill Williams <barrie.oneill.williams@gmail.com> - 0.14.1
 - Updating Flatpak apps for all users now asks for your password once instead of several times. With "Install without asking me to confirm" switched on, Flatpak updates no longer ask you to type y.
 

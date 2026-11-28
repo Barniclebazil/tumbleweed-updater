@@ -6,18 +6,21 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from functools import partial
 
-from PySide6.QtCore import QFileSystemWatcher, QProcess, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QPalette
+from PySide6.QtCore import QFileSystemWatcher, QObject, QProcess, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QIcon, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QCheckBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
     QSplitter,
+    QStackedWidget,
+    QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -25,7 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import APP_NAME, __version__, dialogs
-from .icons import window_icon
+from .icons import error_icon, idle_icon, updates_icon, window_icon
 from .konsole import watched_paths as konsole_paths
 from .privileged import is_plain
 from .repos import list_repos
@@ -43,7 +46,7 @@ from .snapshotsdialog import SnapshotsDialog
 from .sources import NEEDS_A_DECISION, Action, UpdateStatus, human_bytes
 from .statusfile import read as read_status
 from .termthemes import KONSOLE, Appearance
-from .terminal import TerminalWidget, build_terminal_font
+from .terminal import TerminalWidget
 from .tray import TrayState
 from .workers import FlatpakChecker, LockWaiter
 
@@ -59,19 +62,24 @@ from .workers import FlatpakChecker, LockWaiter
 # exactly that cascade to stay out of the way, so it sets nothing but the
 # background and lets the button keep the theme's own look.
 _BANNER_STYLES = {
+    # Dark text, not white: white on this orange measures 2.8:1, under the
+    # 4.5:1 that normal-sized text needs to be read comfortably, and #232629
+    # (Breeze's own dark grey) measures 5.4:1. The orange stays, because the
+    # orange is what says something is wrong.
     "warning": """
-        #banner { background: #f67400; color: white; border-radius: 4px; }
+        #banner { background: #f67400; color: #232629; border-radius: 4px; }
+        #banner QLabel { color: #232629; }
         #banner QPushButton {
-            background: rgba(0, 0, 0, 0.22);
-            color: white;
-            border: 1px solid rgba(255, 255, 255, 0.7);
+            background: rgba(255, 255, 255, 0.28);
+            color: #232629;
+            border: 1px solid rgba(35, 38, 41, 0.6);
             border-radius: 3px;
             padding: 4px 12px;
         }
-        #banner QPushButton:hover { background: rgba(0, 0, 0, 0.38); }
+        #banner QPushButton:hover { background: rgba(255, 255, 255, 0.45); }
         #banner QPushButton:disabled {
-            color: rgba(255, 255, 255, 0.5);
-            border-color: rgba(255, 255, 255, 0.3);
+            color: rgba(35, 38, 41, 0.5);
+            border-color: rgba(35, 38, 41, 0.3);
         }
     """,
     # No box, no colour, nothing overridden: the text sits in the window like
@@ -89,6 +97,10 @@ _BANNER_STYLES = {
 # it instead.
 _BANNER_MARGINS = {"warning": (8, 6, 8, 6), "plain": (0, 2, 0, 2)}
 
+# The mark beside the headline, in pixels: about the height of the headline and
+# the line under it together.
+_MARK_SIZE = 36
+
 # The window's own update button. It always carries this label; see
 # _update_buttons() for why it no longer changes.
 _UPDATE_BUTTON_TEXT = "Update now…"
@@ -101,11 +113,7 @@ _WAITING_FOR_A_CHOICE = "Updates are waiting for a choice from you"
 # Follows sources.NEEDS_A_DECISION in the banner. That text is shared with
 # sources.py and says nothing about putting the question off, which only the
 # window can do.
-_PUT_OFF_A_QUESTION = (
-    "If you would rather not decide now, choose when to be reminded. If a "
-    "later check finds no decision is needed any more, the updates will be "
-    "shown as usual."
-)
+_PUT_OFF_A_QUESTION = "To decide later, choose when to be reminded."
 # The banner once the question has been put off: one line, no buttons, and the
 # way back to it is the update button, which stays live.
 _DEFERRED_QUESTION = (
@@ -122,20 +130,13 @@ _CHECK_FAILED = (
 )
 # The tray tooltip and the headline for the same thing.
 _COULD_NOT_CHECK = "Could not check for updates"
+# Likewise for nothing to do: the tray once said "Up to date" here.
+_UP_TO_DATE = "Your system is up to date"
 
 
 def _count(n: int, singular: str, plural: str | None = None) -> str:
     """A number with the word that goes with it: "1 update", "12 updates"."""
     return f"{n} {singular if n == 1 else (plural or singular + 's')}"
-
-_ACTION_LABELS = {
-    Action.UPGRADE: "upgrade",
-    Action.DOWNGRADE: "downgrade",
-    Action.INSTALL: "new",
-    Action.REINSTALL: "reinstall",
-    Action.REMOVE: "remove",
-    Action.CHANGE_ARCH: "arch change",
-}
 
 
 # How long a source has to have been unreachable before the window stops
@@ -294,6 +295,15 @@ def _day(day) -> str:
     return day.strftime("%d/%m/%Y")
 
 
+def _next_reminder(day) -> str:
+    """Headline and tray tooltip while the check is put off.
+
+    In the words of the buttons that put it off ("Remind me tomorrow"), and
+    true: the scheduled checks still run, and only the reminding waits.
+    """
+    return f"Next reminder on {_day(day)}"
+
+
 def _deferred_sources_text(failed: list[tuple[str, str]]) -> str:
     """The banner while the check is put off: one line, no buttons.
 
@@ -342,6 +352,115 @@ def _relative_time(iso: str) -> str:
     return f"{_count(secs // 86400, 'day')} ago"
 
 
+# The kinds of change, in the order their groups are listed. Removals come
+# first: a package going away is the one thing in the list worth stopping for.
+_KIND_TITLES = (
+    (Action.REMOVE, "To be removed"),
+    (Action.DOWNGRADE, "To be downgraded"),
+    (Action.CHANGE_ARCH, "Changing architecture"),
+    (Action.INSTALL, "To be installed"),  # not "New", which is a column
+    (Action.REINSTALL, "To be reinstalled"),
+    (Action.UPGRADE, "To be updated"),
+)
+# Architectures that go without saying, on top of whichever one most of the
+# list is for (x86_64 here).
+_USUAL_ARCHES = {"noarch", ""}
+
+
+def _package_label(p, usual_arch: str) -> str:
+    if p.arch in _USUAL_ARCHES or p.arch == usual_arch:
+        return p.name
+    return f"{p.name} ({p.arch})"
+
+
+def _versions(p) -> tuple[str, str]:
+    """The Installed and New columns for one package."""
+    if p.action is Action.INSTALL:
+        return "", p.new_version
+    if p.action is Action.REMOVE:
+        return p.old_version, ""
+    return p.old_version, p.new_version
+
+
+def _add_package_rows(group: QTreeWidgetItem, packages) -> None:
+    """Add *packages* under *group*, split by kind when there is more than one.
+
+    A list that is all updates stays flat. A mixed one gets a heading per kind,
+    so a removal is not one line among hundreds of updates.
+    """
+    arches = [p.arch for p in packages if p.arch not in _USUAL_ARCHES]
+    usual_arch = max(set(arches), key=arches.count) if arches else ""
+    kinds = {p.action for p in packages}
+    for action, title in _KIND_TITLES:
+        rows = [p for p in packages if p.action is action]
+        if not rows:
+            continue
+        parent = group
+        if len(kinds) > 1:
+            parent = QTreeWidgetItem([f"{title} ({len(rows)})"])
+            group.addChild(parent)
+            parent.setFirstColumnSpanned(True)
+        for p in rows:
+            parent.addChild(QTreeWidgetItem([_package_label(p, usual_arch), *_versions(p)]))
+
+
+class _GroupToggle(QObject):
+    """The tickbox on a group row, with the part of QCheckBox the window uses.
+
+    The rows are rebuilt on every render, so the choice lives here and is put
+    back on each new row by bind(). An explicit untick is kept for as long as
+    the group stays in the list (see _render()).
+    """
+
+    toggled = Signal(bool)
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._checked = True
+        self._enabled = False
+        self.item: QTreeWidgetItem | None = None
+
+    def isChecked(self) -> bool:  # noqa: N802 (QCheckBox's name)
+        return self._checked
+
+    def setChecked(self, checked: bool) -> None:  # noqa: N802
+        checked = bool(checked)
+        changed = checked != self._checked
+        self._checked = checked
+        self._sync()
+        if changed:
+            self.toggled.emit(checked)
+
+    def isEnabled(self) -> bool:  # noqa: N802
+        return self._enabled
+
+    def setEnabled(self, enabled: bool) -> None:  # noqa: N802
+        self._enabled = bool(enabled)
+        self._sync()
+
+    def bind(self, item: QTreeWidgetItem) -> None:
+        self.item = item
+        self._sync()
+
+    def unbind(self) -> None:
+        self.item = None
+
+    def _sync(self) -> None:
+        if self.item is None:
+            return
+        tree = self.item.treeWidget()
+        blocked = tree.blockSignals(True) if tree else False
+        flags = self.item.flags() | Qt.ItemIsUserCheckable
+        if self._enabled:
+            flags |= Qt.ItemIsEnabled
+        else:
+            flags &= ~Qt.ItemIsEnabled
+        self.item.setFlags(flags)
+        self.item.setCheckState(0, Qt.Checked if self._checked else Qt.Unchecked)
+        if tree:
+            tree.blockSignals(blocked)
+
+
 class MainWindow(QMainWindow):
     stateChanged = Signal(object, str)  # TrayState, tooltip
     checkRequested = Signal()
@@ -373,7 +492,9 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(window_icon(self._settings.load().icon_style))
         self.resize(760, 620)
 
+        self._mark_state = TrayState.IDLE
         self._build_ui()
+        self._refresh_marks()
 
         # "Same as Konsole" follows Konsole while the app runs, which can be
         # days from the tray. Konsole's files are few and small, so any change
@@ -419,20 +540,44 @@ class MainWindow(QMainWindow):
         # The theme's own colour for secondary text. palette(mid) was darker
         # than the window background on a dark theme, which made this unreadable.
         self._subline.setStyleSheet("color: palette(placeholder-text);")
-        outer.addWidget(self._headline)
-        outer.addWidget(self._subline)
+        # The headline and the line under it on the left, the menu button on
+        # the right, in one row. KDE's own apps (Dolphin, Okular) put their
+        # menu in a button like this rather than a menu bar with one entry.
+        header = QHBoxLayout()
+        header.setSpacing(10)
+        self._state_mark = QLabel()
+        self._state_mark.setFixedSize(_MARK_SIZE, _MARK_SIZE)
+        header.addWidget(self._state_mark, 0, Qt.AlignVCenter)
+        heading = QVBoxLayout()
+        heading.setSpacing(4)
+        heading.addWidget(self._headline)
+        heading.addWidget(self._subline)
+        header.addLayout(heading, 1)
+        self._menu_btn = QToolButton()
+        self._menu_btn.setIcon(
+            QIcon.fromTheme("application-menu", QIcon.fromTheme("open-menu"))
+        )
+        self._menu_btn.setToolTip("Menu")
+        self._menu_btn.setAutoRaise(True)
+        self._menu_btn.setPopupMode(QToolButton.InstantPopup)
+        header.addWidget(self._menu_btn, 0, Qt.AlignTop)
+        outer.addLayout(header)
 
         self._update_notice = QWidget()
         self._update_notice.setAttribute(Qt.WA_StyledBackground, True)
+        # A deeper blue than Breeze's #2a7fff, which gave white text 3.8:1;
+        # this one gives 5.6:1.
         self._update_notice.setStyleSheet(
-            "background: #2a7fff; color: white; border-radius: 4px;"
+            "background: #1d63d1; color: white; border-radius: 4px;"
         )
         notice_l = QHBoxLayout(self._update_notice)
         notice_l.setContentsMargins(8, 6, 8, 6)
         self._update_label = QLabel()
         self._update_label.setWordWrap(True)
         notice_l.addWidget(self._update_label, 1)
-        restart_btn = QPushButton("Restart now")
+        # Not "Restart now": the dialog after an update uses that for
+        # restarting the computer, and this only restarts the app.
+        restart_btn = QPushButton("Restart the app")
         restart_btn.clicked.connect(self.restartRequested.emit)
         notice_l.addWidget(restart_btn)
         self._update_notice.hide()
@@ -489,35 +634,60 @@ class MainWindow(QMainWindow):
         top_l = QVBoxLayout(top)
         top_l.setContentsMargins(0, 0, 0, 0)
 
-        self._chk_system = QCheckBox("System updates")
-        self._chk_flatpak = QCheckBox("Flatpak updates")
-        for chk in (self._chk_system, self._chk_flatpak):
-            chk.setChecked(True)
-            chk.toggled.connect(self._update_buttons)
-            top_l.addWidget(chk)
-
         self._tree = QTreeWidget()
-        # "Details", not "Arch": a package row shows its architecture there, but
-        # a Flatpak row shows where it is installed and where it comes from.
-        self._tree.setHeaderLabels(["Package", "Change", "Details"])
+        # The version columns are what a reader compares, so they are sized to
+        # their contents and never cut off; the name column takes what is left.
+        # Architecture is not a column: it is almost always the same for every
+        # row, so _package_label() adds it to the name only when it is not.
+        self._tree.setHeaderLabels(["Package", "Installed", "New"])
         self._tree.setRootIsDecorated(True)
         self._tree.setSelectionMode(QAbstractItemView.NoSelection)
         self._tree.setAlternatingRowColors(True)
-        self._tree.header().setStretchLastSection(False)
-        self._tree.setColumnWidth(0, 320)
-        self._tree.setColumnWidth(1, 260)
-        top_l.addWidget(self._tree, 1)
+        header = self._tree.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+
+        # With nothing to list, an empty table with column headings says
+        # nothing, so the list gives way to the mark and one quiet line.
+        empty = QWidget()
+        empty_l = QVBoxLayout(empty)
+        empty_l.addStretch(1)
+        self._empty_mark = QLabel()
+        self._empty_mark.setAlignment(Qt.AlignCenter)
+        self._empty_text = QLabel()
+        self._empty_text.setAlignment(Qt.AlignCenter)
+        self._empty_text.setStyleSheet("color: palette(placeholder-text);")
+        empty_l.addWidget(self._empty_mark)
+        empty_l.addWidget(self._empty_text)
+        empty_l.addStretch(2)
+        self._list_stack = QStackedWidget()
+        self._list_stack.addWidget(self._tree)
+        self._list_stack.addWidget(empty)
+        top_l.addWidget(self._list_stack, 1)
+
+        # The tickboxes are on the group rows themselves ("System packages",
+        # "Flatpak apps"), next to what they choose, rather than in a row of
+        # their own above the list.
+        self._chk_system = _GroupToggle(self)
+        self._chk_flatpak = _GroupToggle(self)
+        for chk in (self._chk_system, self._chk_flatpak):
+            chk.toggled.connect(self._update_buttons)
+        self._tree.itemChanged.connect(self._on_tree_item_changed)
         self._splitter.addWidget(top)
 
         self._appearance = appearance_from_prefs(self._settings.load())
         a = self._appearance
-        self._apply_list_appearance(a)
 
         self._terminal_box = QWidget()
         tb_l = QVBoxLayout(self._terminal_box)
         tb_l.setContentsMargins(0, 0, 0, 0)
         tb_l.addWidget(
-            QLabel("Terminal (if the update asks a question, type your answer here):")
+            QLabel(
+                "If the update asks a question, type your answer in the "
+                "terminal below."
+            )
         )
         self._terminal = TerminalWidget(
             font_family=a.font_family,
@@ -546,12 +716,24 @@ class MainWindow(QMainWindow):
         self._btn_update = QPushButton(_UPDATE_BUTTON_TEXT)
         self._btn_update.setDefault(True)
         self._btn_update.clicked.connect(self._on_update_clicked)
-        self._btn_cancel = QPushButton("Cancel")
+        # The same verb as the progress row's "Stopping the update" once it
+        # is pressed; "Cancel" reads as closing a dialog.
+        self._btn_cancel = QPushButton("Stop update")
         self._btn_cancel.clicked.connect(self._runner_cancel)
         self._btn_cancel.hide()
         buttons.addWidget(self._btn_check)
         buttons.addWidget(self._btn_hide_log)
         buttons.addWidget(self._progress)
+        # Short-lived messages ("Update check complete.") that used to go to a
+        # status bar along the bottom, which was a whole strip of window for a
+        # line that is gone in eight seconds.
+        self._note = QLabel()
+        self._note.setStyleSheet("color: palette(placeholder-text);")
+        self._note_timer = QTimer(self)
+        self._note_timer.setSingleShot(True)
+        self._note_timer.setInterval(8000)
+        self._note_timer.timeout.connect(self._note.clear)
+        buttons.addWidget(self._note)
         buttons.addStretch(1)
         buttons.addWidget(self._btn_cancel)
         buttons.addWidget(self._btn_update)
@@ -581,22 +763,26 @@ class MainWindow(QMainWindow):
         settings_act.triggered.connect(self.open_settings)
         snapshots_act = QAction("Snapshots…", self)
         snapshots_act.triggered.connect(self._open_snapshots)
-        about_act = QAction("About…", self)
+        # No ellipsis: it only shows information and asks for nothing.
+        about_act = QAction(f"About {APP_NAME}", self)
         about_act.triggered.connect(self._open_about)
         quit_act = QAction("Quit", self)
         # Not QApplication.quit directly: that would skip the "an update is
         # still running" confirmation the tray's Quit goes through, and
         # tearing down the terminal SIGHUPs a zypper transaction in flight.
         quit_act.triggered.connect(self.quitRequested.emit)
-        menu = self.menuBar().addMenu("&Menu")
-        menu.addAction(settings_act)
+        menu = QMenu(self)
+        self._menu_btn.setMenu(menu)
+        # The old menu bar opened with Alt+M; keep that working.
+        QShortcut(QKeySequence("Alt+M"), self, activated=self._menu_btn.showMenu)
+        # What you do first, then how the app behaves, then about and quit,
+        # the order KDE apps use.
         menu.addAction(snapshots_act)
+        menu.addAction(settings_act)
         menu.addSeparator()
         menu.addAction(about_act)
         menu.addSeparator()
         menu.addAction(quit_act)
-
-        self.statusBar()
 
     # -- external API -------------------------------------------------------- #
 
@@ -689,6 +875,7 @@ class MainWindow(QMainWindow):
     def reload_icon(self) -> None:
         """Rebuild the window icon: the style changed, or the theme did."""
         self.setWindowIcon(window_icon(self._settings.load().icon_style))
+        self._refresh_marks()
 
     def show_and_raise(self) -> None:
         self.showNormal()
@@ -716,7 +903,9 @@ class MainWindow(QMainWindow):
             self._settings.set_deferred_until(None)
         # Started before the UI is touched, so that _set_busy() sees the check
         # as running and greys the banner's button out with the rest.
-        self._privileged.run_check()
+        self._privileged.run_check(
+            allow_slow_mirrors=not self._settings.load().skip_slow_mirrors
+        )
         self._set_busy(True, "Checking for updates…")
         self.stateChanged.emit(TrayState.CHECKING, "Checking for updates…")
         self._flatpak.start()
@@ -777,7 +966,12 @@ class MainWindow(QMainWindow):
         self._render()
 
     def _apply_appearance(self, a: Appearance) -> None:
-        """Style the terminal and the update list from one Appearance."""
+        """Style the terminal from one Appearance.
+
+        Only the terminal. The update list follows the system theme like the
+        rest of the window: copying the terminal's colours into it put a dark
+        purple block in the middle of a light window.
+        """
         self._appearance = a
         self._terminal.apply_appearance(
             font_family=a.font_family,
@@ -786,7 +980,6 @@ class MainWindow(QMainWindow):
             fg=a.fg,
             colours=a.colours,
         )
-        self._apply_list_appearance(a)
 
     def _watch_konsole(self, prefs) -> None:
         """Watch Konsole's folders only while the terminal copies Konsole."""
@@ -807,18 +1000,6 @@ class MainWindow(QMainWindow):
         if a != self._appearance:
             self._apply_appearance(a)
 
-    def _apply_list_appearance(self, a: Appearance) -> None:
-        self._tree.setFont(build_terminal_font(a.font_family, a.font_size))
-        base = QColor(a.bg)
-        pal = self._tree.palette()
-        pal.setColor(QPalette.Base, base)
-        pal.setColor(
-            QPalette.AlternateBase,
-            base.lighter(112) if base.lightness() < 128 else base.darker(106),
-        )
-        pal.setColor(QPalette.Text, QColor(a.fg))
-        self._tree.setPalette(pal)
-
     # -- updating -------------------------------------------------------- #
 
     def _put_off(self, days: int, reason: str) -> None:
@@ -829,7 +1010,7 @@ class MainWindow(QMainWindow):
         """
         day = date.today() + timedelta(days=days)
         self._settings.set_deferred_until(day, reason)
-        self._statusbar(f"Put off until {_day(day)}.")
+        self._statusbar(f"Reminder set for {_day(day)}.")
         self._render()
 
     def _on_remind_tomorrow(self) -> None:
@@ -905,6 +1086,10 @@ class MainWindow(QMainWindow):
                     "Install without asking to confirm. If packages clash, the "
                     "update stops instead of asking."
                 )
+            if not prefs.skip_slow_mirrors:
+                notes.append(
+                    "Wait for slow download servers instead of moving on"
+                )
             if prefs.cleanup_after_update:
                 notes.append("Delete the downloaded package files afterwards")
         # The solver's question turns -y off for zypper only.
@@ -937,6 +1122,7 @@ class MainWindow(QMainWindow):
         steps = self._runner.build_queue(
             do_zypper=do_zypper,
             dup_args=dup_args,
+            allow_slow_mirrors=not prefs.skip_slow_mirrors,
             cleanup=prefs.cleanup_after_update,
             do_flatpak_system=do_fp_sys,
             do_flatpak_user=do_fp_user,
@@ -962,10 +1148,10 @@ class MainWindow(QMainWindow):
             self._run_bar.setValue(value)
 
     def _runner_cancel(self) -> None:
-        # Cancel sends Ctrl-C to the step that is running now and drops the
+        # Stop update sends Ctrl-C to the step that is running now and drops the
         # rest (UpdateRunner.cancel). The progress row then says it is stopping.
         if not self._runner.cancel():
-            self._statusbar("Nothing to cancel.")
+            self._statusbar("Nothing to stop.")
 
     def _on_run_finished(self, ok: bool, message: str) -> None:
         self._set_running(False)
@@ -1008,31 +1194,36 @@ class MainWindow(QMainWindow):
         fp_count = f.count if self._include_flatpak() else 0
         total = z.count + fp_count
 
+        # Rebuilding the rows fires itemChanged for every check state set on
+        # the way; none of those is the user ticking anything.
+        self._tree.blockSignals(True)
         self._tree.clear()
+        self._chk_system.unbind()
+        self._chk_flatpak.unbind()
         if z.count:
-            self._add_group(
-                f"System updates: {_count(z.count, 'package')}",
-                [
-                    (p.name, f"{_ACTION_LABELS.get(p.action, '')} · {p.summary_line}"
-                     if p.summary_line else _ACTION_LABELS.get(p.action, ""), p.arch)
-                    for p in z.packages
-                ],
-            )
+            # Counted the same way as the kind headings under it, "To be
+            # updated (6)", so the two levels read as one list.
+            group = self._add_group(f"System packages ({z.count})", self._chk_system)
+            _add_package_rows(group, z.packages)
         elif z.needs_decision:
             # Nothing to list, since the solver stopped before listing it, but
             # an empty table under a "System upgrade" tickbox reads as nothing
             # to do.
-            self._add_group("System updates: waiting for your choice", [])
-        if fp_count:
             self._add_group(
-                f"Flatpak apps: {_count(f.count, 'update')}",
-                [
-                    (r.ref_id, f"→ {r.version}" if r.version else "update",
-                     f"{r.installation} · {r.origin}")
-                    for r in f.refs
-                ],
+                "System packages (waiting for your choice)", self._chk_system
             )
+        if fp_count:
+            group = self._add_group(f"Flatpak apps ({f.count})", self._chk_flatpak)
+            for r in f.refs:
+                row = QTreeWidgetItem([r.ref_id, "", r.version or "newer version"])
+                # Where it is installed and where it comes from, for anyone
+                # who wants to know, without a column of "system · flathub".
+                where = "for all users" if r.installation == "system" else "for you"
+                row.setToolTip(0, f"Installed {where}, from {r.origin}")
+                group.addChild(row)
         self._tree.expandAll()
+        self._tree.blockSignals(False)
+        self._list_stack.setCurrentIndex(0 if self._tree.topLevelItemCount() else 1)
 
         # A category defaults to "checked" when it first has something to do;
         # an explicit uncheck is kept as long as the category stays available.
@@ -1066,14 +1257,13 @@ class MainWindow(QMainWindow):
             # was made for this question.
             self._headline.setText(_WAITING_FOR_A_CHOICE)
         elif deferral is not None:
-            self._headline.setText(
-                f"Update check put off until {_day(deferral[0])}"
-            )
+            self._headline.setText(_next_reminder(deferral[0]))
         elif total == 0:
-            self._headline.setText("Your system is up to date")
+            self._headline.setText(_UP_TO_DATE)
         else:
             self._headline.setText(f"{_count(total, 'update')} available")
         self._render_banner(z, total, deferral)
+        self._empty_text.setText(self._empty_list_text(z, deferral))
 
         bits = [f"Last checked {checked}"]
         if z.count and z.download_size:
@@ -1085,16 +1275,54 @@ class MainWindow(QMainWindow):
         self._subline.setText(" · ".join(bits))
 
         self._update_buttons()
+        self._mark_state = self._tray_state(deferral)[0]
+        self._refresh_marks()
         self._emit_state(deferral)
 
-    def _add_group(self, title: str, rows: list[tuple[str, str, str]]) -> None:
-        parent = QTreeWidgetItem([title, "", ""])
+    def _empty_list_text(self, z, deferral) -> str:
+        """The line shown in place of the list when there is nothing in it."""
+        if z.error and not z.count:
+            return "No list of updates to show."
+        if deferral is not None:
+            return "Nothing to show until the next reminder."
+        if not self._status.generated:
+            return "Not checked yet."
+        return "Nothing to install."
+
+    def _refresh_marks(self) -> None:
+        """Draw the window's two marks for the current state and theme.
+
+        Beside the headline, the mark the tray is showing: orange when there
+        are updates, a red dot when the check failed, the text colour
+        otherwise. In the empty list, the same mark in the quiet text colour.
+        """
+        style = self._settings.load().icon_style
+        text = self.palette().color(QPalette.WindowText)
+        if self._mark_state is TrayState.UPDATES:
+            mark = updates_icon(style)
+        elif self._mark_state is TrayState.ERROR:
+            mark = error_icon(style, text)
+        else:
+            mark = idle_icon(style, text)
+        self._state_mark.setPixmap(mark.pixmap(_MARK_SIZE, _MARK_SIZE))
+        quiet = self.palette().color(QPalette.PlaceholderText)
+        self._empty_mark.setPixmap(idle_icon(style, quiet).pixmap(64, 64))
+
+    def _add_group(self, title: str, toggle: "_GroupToggle") -> QTreeWidgetItem:
+        parent = QTreeWidgetItem([title])
         font = parent.font(0)
         font.setBold(True)
         parent.setFont(0, font)
         self._tree.addTopLevelItem(parent)
-        for name, change, arch in rows:
-            parent.addChild(QTreeWidgetItem([name, change, arch]))
+        parent.setFirstColumnSpanned(True)
+        toggle.bind(parent)
+        return parent
+
+    def _on_tree_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
+        # Only a group row's tickbox means anything; package rows have none.
+        for toggle in (self._chk_system, self._chk_flatpak):
+            if toggle.item is item and column == 0:
+                toggle.setChecked(item.checkState(0) == Qt.Checked)
 
     def _deferral(self) -> tuple[date, str] | None:
         """The day the check is put off until and why, or None.
@@ -1125,34 +1353,37 @@ class MainWindow(QMainWindow):
         )
 
     def _emit_state(self, deferral=None) -> None:
+        if self._runner.is_running or self._privileged.check_running:
+            return
+        self.stateChanged.emit(*self._tray_state(deferral))
+
+    def _tray_state(self, deferral=None) -> tuple[TrayState, str]:
+        """What the status says, as the tray shows it: a state and a tooltip.
+
+        The mark beside the headline is drawn from the same answer, so the
+        window and the panel cannot disagree.
+        """
         z = self._status.zypper
         total = z.count + (
             self._status.flatpak.count if self._include_flatpak() else 0
         )
-        if self._runner.is_running or self._privileged.check_running:
-            return
         if z.error and not z.count:
             # z.error is zypper's or the helper's own wording; the window's
             # banner keeps it in a tooltip, and the panel says what it means.
-            self.stateChanged.emit(TrayState.ERROR, _COULD_NOT_CHECK)
-        elif z.needs_decision and not z.count and not self._question_put_off(
+            return TrayState.ERROR, _COULD_NOT_CHECK
+        if z.needs_decision and not z.count and not self._question_put_off(
             z, deferral
         ):
             # UPDATES, not ERROR: there are updates, and this is also the state
             # that lets the tray menu's "Update now…" start the run that asks.
-            self.stateChanged.emit(TrayState.UPDATES, _WAITING_FOR_A_CHOICE)
-        elif deferral is not None:
+            return TrayState.UPDATES, _WAITING_FOR_A_CHOICE
+        if deferral is not None:
             # The whole point of putting it off: the icon stops looking like
             # there is something to attend to.
-            self.stateChanged.emit(
-                TrayState.IDLE, f"Update check put off until {_day(deferral[0])}"
-            )
-        elif total > 0:
-            self.stateChanged.emit(
-                TrayState.UPDATES, f"{_count(total, 'update')} available"
-            )
-        else:
-            self.stateChanged.emit(TrayState.IDLE, "Up to date")
+            return TrayState.IDLE, _next_reminder(deferral[0])
+        if total > 0:
+            return TrayState.UPDATES, f"{_count(total, 'update')} available"
+        return TrayState.IDLE, _UP_TO_DATE
 
     # -- ui state helpers ------------------------------------------------- #
 
@@ -1197,6 +1428,10 @@ class MainWindow(QMainWindow):
             self._statusbar(text)
 
     def _set_running(self, running: bool) -> None:
+        # The list cannot change while the update runs, and the terminal is
+        # where anything happens (including a question to answer), so the
+        # terminal gets the whole height until the run is over.
+        self._splitter.widget(0).setVisible(not running)
         self._btn_update.setVisible(not running)
         self._btn_cancel.setVisible(running)
         self._btn_check.setEnabled(not running)
@@ -1239,11 +1474,13 @@ class MainWindow(QMainWindow):
             )
         self._terminal.reset()
         self._terminal_box.hide()
-        self.statusBar().clearMessage()
+        self._note.clear()
         self._update_log_controls()
 
     def _statusbar(self, text: str) -> None:
-        self.statusBar().showMessage(text, 8000)
+        """Show a short-lived message beside the buttons for eight seconds."""
+        self._note.setText(text)
+        self._note_timer.start()
 
     def _show_banner(
         self,
@@ -1348,6 +1585,11 @@ class MainWindow(QMainWindow):
             else:
                 parts.append(f"{NEEDS_A_DECISION} {_PUT_OFF_A_QUESTION}")
                 put_off = DEFER_QUESTION
+                # The action that answers the question sits in the banner that
+                # asks it, as well as at the foot of the window. It is the same
+                # action as the window's own button, checks and all.
+                button = _UPDATE_BUTTON_TEXT
+                on_click = self._on_update_clicked
 
         if stuck:
             # A check that worked nothing out while a source was unreachable is

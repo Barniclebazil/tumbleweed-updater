@@ -90,7 +90,7 @@ class _Screen(pyte.Screen):
 class TerminalWidget(QAbstractScrollArea):
     keyForwarded = Signal()
     resizedGrid = Signal(int, int)  # rows, cols
-    clearRequested = Signal()  # "Clear" chosen from the context menu
+    clearRequested = Signal()  # "Clear log" chosen from the context menu
 
     def __init__(
         self,
@@ -380,7 +380,8 @@ class TerminalWidget(QAbstractScrollArea):
         act_all = menu.addAction("Copy all")
         act_paste = menu.addAction("Paste")
         menu.addSeparator()
-        act_clear = menu.addAction("Clear")
+        # The same name as the window's button, which does the same thing.
+        act_clear = menu.addAction("Clear log")
         act_clear.setEnabled(not self._session_running())
         chosen = menu.exec(event.globalPos())
         if chosen is act_copy:

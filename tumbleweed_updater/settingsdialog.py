@@ -205,6 +205,18 @@ class SettingsDialog(QDialog):
         )
         grid.addRow("", self._non_interactive)
 
+        self._skip_slow = QCheckBox("Skip slow download servers")
+        self._skip_slow.setChecked(self._prefs.skip_slow_mirrors)
+        self._skip_slow.setToolTip(
+            "Before checking or updating, test how fast openSUSE's download "
+            "servers are on this connection, then move on from any server "
+            "that is far slower than the rest instead of waiting for it. If "
+            "the test fails or your connection is slow, the app waits for slow "
+            "servers as before. Checks that run on their own schedule always "
+            "do this."
+        )
+        grid.addRow("", self._skip_slow)
+
         self._cleanup = QCheckBox("Free up disk space after updating")
         self._cleanup.setChecked(self._prefs.cleanup_after_update)
         self._cleanup.setToolTip(
@@ -488,6 +500,7 @@ class SettingsDialog(QDialog):
             icon_style=self._icon_style.currentData(),
             dup_allow_vendor_change=self._allow_vendor.isChecked(),
             dup_non_interactive=self._non_interactive.isChecked(),
+            skip_slow_mirrors=self._skip_slow.isChecked(),
             cleanup_after_update=self._cleanup.isChecked(),
             reboot_action=self._reboot_action.currentData(),
             reset_after_update=self._reset_after.currentData(),

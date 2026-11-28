@@ -99,3 +99,56 @@ def test_the_menus_update_entry_is_dead_while_checking(tray):
 def test_the_menus_update_entry_is_dead_while_installing(tray):
     tray.set_state(TrayState.INSTALLING, "Installing updates…")
     assert not tray.act_update.isEnabled()
+
+
+def test_updates_icon_has_a_badge_in_the_top_right_corner(tray):
+    """The dot is what tells updates from idle without relying on colour."""
+    tray.set_state(TrayState.UPDATES, "42 update(s) available")
+    image = tray.icon().pixmap(22, 22).toImage()
+    corner = [image.pixelColor(x, y) for x in range(15, 22) for y in range(0, 7)]
+
+    assert any(c.alpha() == 255 and c.name() == "#f67400" for c in corner)
+
+    tray.set_state(TrayState.IDLE, "Up to date")
+    image = tray.icon().pixmap(22, 22).toImage()
+    corner = [image.pixelColor(x, y) for x in range(15, 22) for y in range(0, 7)]
+
+    assert not any(c.alpha() == 255 and c.name() == "#f67400" for c in corner)
+
+
+def test_error_does_not_look_like_idle(tray):
+    """A failed check used to show the same mark as "nothing to do"."""
+    tray.set_state(TrayState.IDLE, "Up to date")
+    idle = _mark(tray)
+
+    tray.set_state(TrayState.ERROR, "Could not check for updates")
+
+    assert _mark(tray) != idle
+
+
+def test_error_dot_is_red_and_never_orange(tray):
+    tray.set_state(TrayState.ERROR, "Could not check for updates")
+    image = tray.icon().pixmap(22, 22).toImage()
+    corner = {image.pixelColor(x, y).name() for x in range(15, 22) for y in range(0, 7)
+              if image.pixelColor(x, y).alpha() == 255}
+
+    assert "#da4453" in corner
+    assert "#f67400" not in corner
+
+
+def test_the_menu_opens_with_the_state_as_a_disabled_heading(tray):
+    first = tray.contextMenu().actions()[0]
+    assert not first.isEnabled()
+    assert first.text()  # the app name, before any state has arrived
+
+    tray.set_state(TrayState.UPDATES, "8 updates available\nmore detail")
+
+    assert first is tray.act_state
+    assert not first.isEnabled()
+    assert first.text() == "8 updates available"
+    assert tray.contextMenu().actions()[1].isSeparator()
+
+
+def test_the_open_entry_has_no_ellipsis(tray):
+    """It opens the window and asks for nothing first."""
+    assert tray.act_open.text() == "Open Tumbleweed Updater"

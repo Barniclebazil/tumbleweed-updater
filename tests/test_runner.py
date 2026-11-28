@@ -319,3 +319,15 @@ def test_the_flatpak_steps_follow_the_no_confirm_choice(app, yes):
         "pkexec", resolve_helper(HELPER_RUN_UPDATE), "--flatpak", *extra
     ]
     assert steps[1].argv == ["flatpak", "--user", "update", *extra]
+
+
+def test_allow_slow_mirrors_sits_between_the_helper_and_cleanup(app):
+    runner = UpdateRunner(TerminalWidget())
+    argv = runner.build_queue(
+        do_zypper=True, dup_args=["--x"], cleanup=True, allow_slow_mirrors=True
+    )[0].argv
+    helper = argv.index("--allow-slow-mirrors") - 1
+    assert argv[helper].endswith("run-update")
+    assert argv[helper + 1 : helper + 4] == ["--allow-slow-mirrors", "--cleanup", "--x"]
+    plain = runner.build_queue(do_zypper=True, dup_args=["--x"])[0].argv
+    assert "--allow-slow-mirrors" not in plain

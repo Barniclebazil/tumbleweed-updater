@@ -103,14 +103,23 @@ class ZypperResult:
 
 
 def human_bytes(n: int) -> str:
-    step = 1024.0
+    """A size the way a file manager writes one: "412 MB", "1.2 GB".
+
+    Decimal units (1 MB is 1,000,000 bytes), whole numbers below a gigabyte,
+    since "392.9 MiB" is more unit and more precision than anyone reads. Only
+    the window uses this; zypper's own lines in the terminal keep its KiB/MiB.
+    """
+    sign = "-" if n < 0 else ""
     value = float(abs(n))
-    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
-        if value < step:
-            sign = "-" if n < 0 else ""
-            return f"{sign}{value:.0f} {unit}" if unit == "B" else f"{sign}{value:.1f} {unit}"
-        value /= step
-    return f"{n} B"
+    if value < 1000:
+        return f"{sign}{value:.0f} B"
+    for unit in ("kB", "MB", "GB", "TB"):
+        value /= 1000
+        whole = unit in ("kB", "MB")
+        # Compared after rounding, so 999,600 bytes is "1 MB", not "1000 kB".
+        if round(value, 0 if whole else 1) < 1000 or unit == "TB":
+            return f"{sign}{value:.0f} {unit}" if whole else f"{sign}{value:.1f} {unit}"
+    return f"{n} B"  # not reached
 
 
 @dataclass
@@ -151,10 +160,8 @@ class UpdateStatus:
 # into the terminal as soon as the update starts. That terminal is the way out,
 # exactly as it would be for someone running "sudo zypper dup" themselves.
 NEEDS_A_DECISION = (
-    "Some updates need a decision from you before they can be installed. "
-    "Press Update now. The terminal below will explain the problem and list "
-    "numbered ways to settle it. Type the number of the one you want and press "
-    "Enter."
+    "Some updates need a decision from you. Press Update now and the terminal "
+    "will list the options: type the number of the one you want and press Enter."
 )
 
 
