@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from functools import partial
@@ -404,6 +405,11 @@ def _add_package_rows(group: QTreeWidgetItem, packages) -> None:
             parent.addChild(QTreeWidgetItem([_package_label(p, usual_arch), *_versions(p)]))
 
 
+# How long a Flatpak and firmware check counts as fresh for refresh_extras():
+# long enough to cover the check this window started itself, whose status file
+# arrives a minute or so later, and far shorter than any check interval.
+_EXTRAS_FRESH_FOR = 300  # seconds
+
 # The firmware group's name in the list. The one place the word is explained,
 # in the user's own wording.
 _FIRMWARE_GROUP = "Firmware (the built-in software for your computer's hardware)"
@@ -478,6 +484,12 @@ class _GroupToggle(QObject):
 
 class MainWindow(QMainWindow):
     stateChanged = Signal(object, str)  # TrayState, tooltip
+    # The number of updates in the list, once every part of a check is back:
+    # the package check, Flatpak and (unless switched off) firmware. What the
+    # desktop notification is decided from (app._on_updates_counted), so one
+    # check gives one notification with the whole count, never "3" and then
+    # "5" as the parts arrive.
+    updatesCounted = Signal(int)
     checkRequested = Signal()
     settingsApplied = Signal()  # emitted after the settings dialog is accepted
     restartRequested = Signal()  # "Restart App" clicked on the update notice
@@ -533,6 +545,11 @@ class MainWindow(QMainWindow):
         # only after a restart. Set when the run starts, from the list the
         # user was looking at; the check after the run replaces that list.
         self._run_firmware_reboot = False
+        self._firmware_checked = False
+        # When the Flatpak and firmware checks last started (time.monotonic),
+        # so that a status file arriving from a check this window started
+        # does not start them a second time (refresh_extras()).
+        self._extras_started: float | None = None
         self._lock_waiter = LockWaiter(self)
         self._lock_waiter.finished.connect(self._on_lock_wait_done)
 
@@ -852,6 +869,7 @@ class MainWindow(QMainWindow):
             [alias for alias, _name in self._status.zypper.failed_repos]
         )
         self._render()
+        self._report_count()
 
     def _lost_the_lock(self, incoming) -> bool:
         """Is *incoming* a locked-out check arriving over a list we already have?
@@ -931,11 +949,47 @@ class MainWindow(QMainWindow):
         )
         self._set_busy(True, "Checking for updates…")
         self.stateChanged.emit(TrayState.CHECKING, "Checking for updates…")
+        self._start_extras()
+
+    def _start_extras(self) -> None:
+        """Start the Flatpak and firmware checks, which run as the user."""
+        self._extras_started = time.monotonic()
         self._flatpak.start()
         # Not at all when firmware is switched off in Settings: no download
         # from the LVFS for someone who said they do not want it.
         if self._settings.load().include_firmware:
             self._firmware.start()
+
+    def refresh_extras(self) -> None:
+        """Re-check Flatpak and firmware after a check this window did not start.
+
+        The scheduled check runs as root from a timer and only covers the
+        system's packages, so without this a Flatpak or firmware update would
+        wait for someone to press Check now. Called by the app whenever the
+        status file changes; skipped when they started in the last few
+        minutes, which is the case for every check this window started itself.
+        """
+        if self._runner.is_running:
+            return
+        if (
+            self._extras_started is not None
+            and time.monotonic() - self._extras_started < _EXTRAS_FRESH_FOR
+        ):
+            return
+        self._start_extras()
+
+    def _report_count(self) -> None:
+        """Emit updatesCounted, but only once every part of a check is back."""
+        if (
+            self._privileged.check_running
+            or self._flatpak.is_running
+            or self._firmware.is_running
+            or not self._flatpak_checked
+        ):
+            return
+        if self._settings.load().include_firmware and not self._firmware_checked:
+            return
+        self.updatesCounted.emit(self._visible_total())
 
     def _on_wait_for_lock_clicked(self) -> None:
         """Wait for PackageKit or our own check to finish, then check again."""
@@ -991,17 +1045,19 @@ class MainWindow(QMainWindow):
         self._status.flatpak = result
         self._flatpak_checked = True
         self._render()
+        self._report_count()
 
     def _on_firmware_result(self, result) -> None:
         # A failed firmware check is not shown as a problem: the computer's
         # software was still checked, and fwupd's own words would be the only
         # thing to say. It leaves the firmware group empty until next time.
+        self._firmware_checked = True
         # Nor does it throw away a list an earlier check found: fwupd being
         # busy for a moment says nothing about whether the updates are there.
-        if result.error and not result.updates and self._status.firmware.updates:
-            return
-        self._status.firmware = result
-        self._render()
+        if not (result.error and not result.updates and self._status.firmware.updates):
+            self._status.firmware = result
+            self._render()
+        self._report_count()
 
     def _apply_appearance(self, a: Appearance) -> None:
         """Style the terminal from one Appearance.

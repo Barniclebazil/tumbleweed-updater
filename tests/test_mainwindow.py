@@ -1709,3 +1709,63 @@ def test_a_failed_firmware_check_keeps_the_list_it_had(window):
     _with_firmware(window, _gpu())
     window._on_firmware_result(FirmwareResult(error="daemon busy"))
     assert window._status.firmware.count == 1
+
+
+# --------------------------------------------------------------------------- #
+# One count per check, once every part is back, for the desktop notification
+
+
+def _counts(win):
+    seen = []
+    win.updatesCounted.connect(seen.append)
+    return seen
+
+
+def test_no_count_until_flatpak_and_firmware_are_both_back(window):
+    seen = _counts(window)
+    window.apply_zypper_status(UpdateStatus(zypper=ZypperResult(packages=[
+        Package("firefox", Action.UPGRADE, "146.0", "145.0", "x86_64"),
+    ])))
+    window._on_flatpak_result(window._status.flatpak)
+    assert seen == []  # firmware is on by default and has not answered
+    _with_firmware(window, _gpu())
+    assert seen == [2]
+
+
+def test_with_firmware_off_the_count_comes_after_flatpak(window, prefs_restored):
+    SettingsStore().save(replace(SettingsStore().load(), include_firmware=False))
+    seen = _counts(window)
+    window._on_flatpak_result(window._status.flatpak)
+    assert seen == [0]
+
+
+def test_no_count_while_a_part_is_still_running(window, monkeypatch):
+    seen = _counts(window)
+    window._on_flatpak_result(window._status.flatpak)
+    monkeypatch.setattr(type(window._firmware), "is_running", property(lambda self: True))
+    window._on_firmware_result(FirmwareResult())
+    assert seen == []
+
+
+def test_a_status_file_from_the_timer_re_checks_flatpak_and_firmware(window, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr("tumbleweed_updater.mainwindow.time.monotonic", lambda: clock[0])
+    window.refresh_extras()
+    assert window.firmware_checks_started == [True]
+    # The file a check this window started arrives a minute later: no second run.
+    clock[0] += 60
+    window.refresh_extras()
+    assert window.firmware_checks_started == [True]
+    # The timer's check, hours on, does start them again.
+    clock[0] += 3 * 3600
+    window.refresh_extras()
+    assert window.firmware_checks_started == [True, True]
+
+
+def test_no_re_check_during_an_update_run(window, monkeypatch):
+    # Undone inside the test: closing a window with a run in progress asks
+    # first, and nobody would answer.
+    with monkeypatch.context() as m:
+        m.setattr(type(window._runner), "is_running", property(lambda self: True))
+        window.refresh_extras()
+    assert window.firmware_checks_started == []

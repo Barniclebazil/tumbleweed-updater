@@ -244,10 +244,8 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
   computer's hardware)", the user's own wording and the one place the word is
   explained, with no count after it; rows are device / installed / new, and
   the tooltip says when one needs mains power (`require-ac`) or a restart
-  (`needs-reboot`). Counted in `_visible_total()`, so the headline and tray
-  include it; the desktop notification does not, because that is driven by the
-  status file (`app._reload_status()`), which is also why Flatpak updates do
-  not notify. The run's last step is `pkexec run-update --firmware`
+  (`needs-reboot`). Counted in `_visible_total()`, so the headline, the tray
+  and the desktop notification include it (see `app.py` below). The run's last step is `pkexec run-update --firmware`
   (`build_queue(do_firmware=)`), last so a refusal on battery holds up none of
   the software, and as root so the zypper step's password covers it instead
   of fwupd's own `update-internal` (`auth_admin_keep`). The helper takes
@@ -325,6 +323,22 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
   reach the label; the new-version notice is `#1d63d1`.
 * **`app.py`** owns the `QApplication`, single-instance `QLocalServer`, tray,
   window, and `PrivilegedRunner`. `MainWindow.stateChanged` → `TrayIcon`.
+  **The desktop notification counts every kind of update.** It used to be
+  decided from the status file alone, which carries only the system's
+  packages, so Flatpak updates never notified, and the scheduled check
+  refreshed neither Flatpak nor firmware. Now `_reload_status()` applies the
+  file and calls `MainWindow.refresh_extras()`, which re-runs the Flatpak and
+  firmware checks unless they started within `_EXTRAS_FRESH_FOR` (300 s), the
+  case for every check the window started itself; and the window emits
+  `updatesCounted(total)` from `_report_count()` only once every part is back
+  (no check, Flatpak or firmware job running, Flatpak checked at least once,
+  firmware too unless it is switched off). `_on_updates_counted()` applies
+  `_should_notify()` to that, so one check gives one notification with the
+  whole count. The first count after start-up is the baseline
+  (`_last_total` = -1), so nothing pops up at login for updates already
+  known; when the launch check lands after the first Flatpak and firmware
+  answers, packages it newly finds still notify, otherwise they become part
+  of the baseline.
 * **`packagekit.py`** (Qt-free) reads `/run/zypp.pid` and waits on it. Measured
   behaviour, not assumed: packagekitd takes the lock when a transaction starts
   and releases it the instant that transaction ends (15-30s for a refresh); an

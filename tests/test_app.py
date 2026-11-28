@@ -109,3 +109,45 @@ def test_a_deferred_check_stays_quiet():
     """The user put this off: the tray has gone back to idle, and a popup
     saying there are 42 updates cannot be right at the same time."""
     assert _notify(deferred=date.today() + timedelta(days=1)) is False
+
+
+class _FakeTray:
+    def __init__(self):
+        self.messages = []
+
+    def showMessage(self, _title, text, *_rest):  # noqa: N802 - Qt's name
+        self.messages.append(text)
+
+
+def _counting_app(notify_on_updates=True, deferred=None):
+    from types import SimpleNamespace
+
+    from tumbleweed_updater.app import Application
+
+    settings = SimpleNamespace(
+        load=lambda: SimpleNamespace(notify_on_updates=notify_on_updates),
+        deferred_until=lambda: deferred,
+    )
+    fake = SimpleNamespace(settings=settings, tray=_FakeTray(), _last_total=-1)
+    return fake, lambda total: Application._on_updates_counted(fake, total)
+
+
+def test_the_first_whole_count_is_only_the_baseline():
+    fake, counted = _counting_app()
+    counted(5)
+    assert fake.tray.messages == []
+    counted(7)
+    assert fake.tray.messages == ["7 updates available"]
+    counted(7)
+    assert fake.tray.messages == ["7 updates available"]
+
+
+def test_a_whole_count_honours_the_preference_and_a_deferral():
+    fake, counted = _counting_app(notify_on_updates=False)
+    counted(1)
+    counted(2)
+    assert fake.tray.messages == []
+    fake, counted = _counting_app(deferred=object())
+    counted(1)
+    counted(2)
+    assert fake.tray.messages == []
