@@ -219,6 +219,45 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
   direct, not through zypper's proxy: behind a mandatory proxy it fails, which
   means no minimum. `tests/conftest.py` stubs `run_speed_test` for every test
   but `test_mirrorspeed.py`, which would otherwise time real mirrors.
+* **Firmware** (idea from OneUp) goes through fwupd and follows the Flatpak
+  path exactly: checked by the GUI as the user, not by `helper/check`, so the
+  overnight timer does not cover it and the status file never carries it
+  (`UpdateStatus.firmware` exists in memory only). `sources.check_firmware()`
+  (Qt-free, never raises) runs `fwupdmgr refresh` and then
+  `get-updates --json`, both with `--no-authenticate` and stdin closed, so a
+  check can never put up a password window, for instance while another
+  user's session is the active one. Measured on fwupd 2.1.10, 28/11/2026:
+  openSUSE ships `fwupd-refresh.timer` disabled, and this app switches off
+  Discover's notifier, so without the refresh nothing keeps the list current;
+  the refresh downloads only when its copy is over a day old (the LVFS's
+  `RefreshInterval`) and otherwise answers FwupdError 9 ("Metadata is up to
+  date") with exit 2, so running it at the package check's cadence costs
+  nothing. Never `--force`. Code 9 from `get-updates` means nothing to do; no
+  `fwupdmgr` means `available=False` and no group. `refresh-remote` is
+  `auth_admin:auth_admin_keep:yes` in polkit-default-privs, which is why the
+  active session never needed a password anyway. A failed firmware check
+  shows nothing: the group just stays empty. The window starts
+  `workers.FirmwareChecker` beside the Flatpak one from `_start_check()`, and
+  not at all while `Prefs.include_firmware` is off (no LVFS traffic for
+  someone who said no); switching it on in Settings starts one at once. The
+  group is `_FIRMWARE_GROUP`, "Firmware (the built-in software for your
+  computer's hardware)", the user's own wording and the one place the word is
+  explained, with no count after it; rows are device / installed / new, and
+  the tooltip says when one needs mains power (`require-ac`) or a restart
+  (`needs-reboot`). Counted in `_visible_total()`, so the headline and tray
+  include it; the desktop notification does not, because that is driven by the
+  status file (`app._reload_status()`), which is also why Flatpak updates do
+  not notify. The run's last step is `pkexec run-update --firmware`
+  (`build_queue(do_firmware=)`), last so a refusal on battery holds up none of
+  the software, and as root so the zypper step's password covers it instead
+  of fwupd's own `update-internal` (`auth_admin_keep`). The helper takes
+  `--firmware` only first and alone and runs `FWUPDMGR_UPDATE`: **never
+  `-y`**, whatever "Install without asking me to confirm" says, because `-y`
+  also answers yes to sending a hardware report to the LVFS;
+  `--no-reboot-check`, because the window's restart offer is used instead
+  (`_run_firmware_reboot`, from the list as it was when the run started);
+  exit 2 (nothing left to install) maps to 0. There is no snapshot of
+  firmware, and the run's intro says so.
 * **`terminal.py`** is a real terminal: `pty_session.py` runs the child on a PTY
   wired to a `QSocketNotifier`; `_Screen` subclasses `pyte.Screen` to keep a
   scrollback deque. `runner.py` drives a queue of steps (zypper dup → flatpak

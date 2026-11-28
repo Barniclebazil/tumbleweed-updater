@@ -8,11 +8,14 @@ interactive and coloured.
 
 Usage: run-update [--cleanup] [zypper dup options...]
        run-update --flatpak [--cleanup] [-y]
+       run-update --firmware
     --cleanup   run "zypper clean" after a successful upgrade; with
                 --flatpak, remove the system-wide Flatpak runtimes that no
                 installed app uses any more
     --flatpak   update the system-wide Flatpaks instead of running zypper;
                 only counts as the very first argument
+    --firmware  install the firmware updates fwupd offers instead of running
+                zypper; only as the very first argument, and alone
 
 The Flatpak mode exists for the password window. The GUI used to run plain
 "flatpak update" as the user, and openSUSE's polkit-default-privs makes every
@@ -290,6 +293,53 @@ def _flatpak(args: list[str]) -> int:
     return 0
 
 
+# What `fwupdmgr update` takes here, and nothing from the caller. Never -y,
+# whatever "Install without asking me to confirm" says: -y answers yes to
+# every question fwupdmgr asks, and one of them is whether to send a report
+# about this computer's hardware to the LVFS. The rest: the window's own
+# restart offer stands in for fwupd's (--no-reboot-check), the check refreshed
+# the list minutes ago (--no-metadata-check), and the questions about old
+# reports and download sources are not what the user pressed Update for.
+FWUPDMGR_UPDATE = [
+    "fwupdmgr",
+    "update",
+    "--no-reboot-check",
+    "--no-metadata-check",
+    "--no-remote-check",
+    "--no-unreported-check",
+]
+
+# fwupdmgr's "nothing to do" (measured on fwupd 2.1.10, with "No updates
+# available"): the updates the check found were installed some other way in
+# the meantime. That is not a failed update.
+_FWUPD_NOTHING_TO_DO = 2
+
+
+def _firmware(args: list[str]) -> int:
+    """Install the firmware updates fwupd offers, as root.
+
+    As root because fwupd's own polkit rules ask for an administrator
+    password per update (openSUSE's polkit-default-privs makes
+    update-internal auth_admin_keep), and through this helper the password
+    typed for the system update covers it, as it does the Flatpak step. No
+    wait for zypp's lock: fwupd does not use it. fwupd keeps its own safety
+    checks (mains power, battery level); a refusal is printed in the terminal
+    and the step fails like any other.
+    """
+    if args:
+        sys.stderr.write(
+            "run-update: refusing option(s) for --firmware: " + " ".join(args) + "\n"
+        )
+        return 2
+    _heading(" ".join(FWUPDMGR_UPDATE))
+    try:
+        rc = _run(FWUPDMGR_UPDATE)
+    except FileNotFoundError:
+        sys.stderr.write("run-update: fwupdmgr is not installed\n")
+        return 127
+    return 0 if rc == _FWUPD_NOTHING_TO_DO else rc
+
+
 def main() -> int:
     os.environ.setdefault("TERM", "xterm-256color")
     os.environ.setdefault("LANG", "C.UTF-8")
@@ -300,6 +350,8 @@ def main() -> int:
     # mode: it reaches dupargs below and is refused like any unknown option.
     if sys.argv[1:2] == ["--flatpak"]:
         return _flatpak(sys.argv[2:])
+    if sys.argv[1:2] == ["--firmware"]:
+        return _firmware(sys.argv[2:])
 
     mine, args = _split_own_options(sys.argv[1:])
     cleanup = "--cleanup" in mine

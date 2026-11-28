@@ -143,6 +143,18 @@ class SettingsDialog(QDialog):
         self._flatpak.setChecked(self._prefs.include_flatpak)
         form.addRow("", self._flatpak)
 
+        self._firmware = QCheckBox("Include firmware updates")
+        self._firmware.setChecked(self._prefs.include_firmware)
+        self._firmware.setToolTip(
+            "Firmware (the built-in software for your computer's hardware), "
+            "such as the software inside an SSD, a graphics card or the "
+            "BIOS. Some firmware updates take effect only after the computer "
+            "restarts, and there is no snapshot to go back to, so the update "
+            "always asks before it installs one.\n\n"
+            "Commands: fwupdmgr get-updates, fwupdmgr update"
+        )
+        form.addRow("", self._firmware)
+
         layout.addWidget(self._build_update_group())
 
         self._icon_style = QComboBox()
@@ -493,6 +505,7 @@ class SettingsDialog(QDialog):
             notify_on_updates=self._notify.isChecked(),
             zypper_dup_args=self._dup_args.text().strip(),
             include_flatpak=self._flatpak.isChecked(),
+            include_firmware=self._firmware.isChecked(),
             term_font_family=self._saved_font()[0],
             term_font_size=self._saved_font()[1],
             term_bg=self._bg_btn.color_name(),

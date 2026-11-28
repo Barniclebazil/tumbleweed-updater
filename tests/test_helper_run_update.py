@@ -98,3 +98,31 @@ def test_a_failed_flatpak_cleanup_does_not_fail_the_update(monkeypatch):
     monkeypatch.setattr(helper_run_update.os, "environ", dict(helper_run_update.os.environ))
     assert _main(monkeypatch, "--flatpak", "--cleanup") == 0
     assert calls[1] == ["flatpak", "uninstall", "--system", "--unused"]
+
+
+def test_firmware_runs_fwupdmgr_update_and_never_yes(monkeypatch, ran):
+    assert _main(monkeypatch, "--firmware") == 7
+    assert ran == [helper_run_update.FWUPDMGR_UPDATE]
+    argv = ran[0]
+    assert argv[:2] == ["fwupdmgr", "update"]
+    # -y would also say yes to sending a hardware report to the LVFS.
+    assert "-y" not in argv and "--assume-yes" not in argv
+    # The window offers the restart itself.
+    assert "--no-reboot-check" in argv
+
+
+@pytest.mark.parametrize("extra", [["-y"], ["--force"], ["--allow-older"]])
+def test_firmware_takes_nothing_from_the_caller(monkeypatch, ran, capsys, extra):
+    assert _main(monkeypatch, "--firmware", *extra) == 2
+    assert ran == []
+    assert "refusing option(s) for --firmware" in capsys.readouterr().err
+
+
+def test_firmware_with_nothing_left_to_install_is_not_a_failure(monkeypatch, ran):
+    monkeypatch.setattr(helper_run_update, "_run", lambda argv: ran.append(argv) or 2)
+    assert _main(monkeypatch, "--firmware") == 0
+
+
+def test_firmware_later_in_the_arguments_is_not_firmware_mode(monkeypatch, ran):
+    assert _main(monkeypatch, "--cleanup", "--firmware") == 2
+    assert ran == []

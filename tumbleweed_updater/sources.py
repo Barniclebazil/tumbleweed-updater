@@ -6,16 +6,20 @@ Two update sources are supported:
   ``zypper dup`` (distribution upgrade), not ``zypper update``. We ask zypper
   for a machine-readable dry run and parse the ``<install-summary>`` block.
 * **flatpak** - both the system-wide and per-user installations.
+* **firmware** - through fwupd (``fwupdmgr``), for the parts of the computer
+  that carry software of their own: an SSD, a graphics card, the BIOS.
 
 The zypper half needs root: ``zypper dup --dry-run`` refuses to run as a normal
 user even though it changes nothing, so :func:`check_zypper` is only ever called
 from the privileged ``helper/check``, which refreshes first and then runs it
-against that metadata (``--no-refresh``). The Flatpak half runs as the user,
-from the GUI.
+against that metadata (``--no-refresh``). The Flatpak and firmware halves run
+as the user, from the GUI.
 """
 
 from __future__ import annotations
 
+import json
+import shutil
 import subprocess
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
@@ -133,15 +137,52 @@ class FlatpakResult:
 
 
 @dataclass
+class FirmwareUpdate:
+    """One device with newer firmware on offer, as fwupd describes it."""
+
+    device: str
+    device_id: str = ""
+    installed: str = ""
+    version: str = ""
+    vendor: str = ""
+    summary: str = ""
+    # fwupd's device flags. "needs-reboot": the new firmware takes effect
+    # only after a restart (graphics cards, the BIOS). "require-ac": fwupd
+    # refuses to install it on battery.
+    needs_reboot: bool = False
+    needs_power: bool = False
+
+
+@dataclass
+class FirmwareResult:
+    updates: list[FirmwareUpdate] = field(default_factory=list)
+    error: str | None = None
+    # False when fwupd is not installed: there is nothing to check, which is
+    # not an error, and the window shows no firmware group at all.
+    available: bool = True
+
+    @property
+    def count(self) -> int:
+        return len(self.updates)
+
+    @property
+    def needs_reboot(self) -> bool:
+        return any(u.needs_reboot for u in self.updates)
+
+
+@dataclass
 class UpdateStatus:
     zypper: ZypperResult = field(default_factory=ZypperResult)
     flatpak: FlatpakResult = field(default_factory=FlatpakResult)
+    # Not in the status file: like Flatpak, firmware is checked by the GUI as
+    # the user, so helper/check never writes it.
+    firmware: FirmwareResult = field(default_factory=FirmwareResult)
     generated: str = ""
     snapshots_ok: bool = True
 
     @property
     def total(self) -> int:
-        return self.zypper.count + self.flatpak.count
+        return self.zypper.count + self.flatpak.count + self.firmware.count
 
     @property
     def has_updates(self) -> bool:
@@ -354,3 +395,101 @@ def check_flatpak(timeout: int = 60) -> FlatpakResult:
     if not found_any_binary:
         result.error = "flatpak is not installed"
     return result
+
+
+# fwupd's FwupdError code for "nothing to do". Measured on fwupd 2.1.10: what
+# `refresh --json` answers when the list is less than a day old ("Metadata is
+# up to date"), and what `get-releases` answers for a device with none. The
+# exit code that goes with it is 2.
+_FWUPD_NOTHING_TO_DO = 9
+
+# Every fwupdmgr call in the check takes these. --json turns every prompt off
+# (fwupdmgr's own help says so); --no-authenticate stops it asking polkit for
+# anything, so a check that runs while this session is not the active one
+# (another user's at the screen) can never put up a password window. The rest
+# skip the questions fwupdmgr would otherwise ask first.
+_FWUPDMGR_QUIET = ("--json", "--no-authenticate")
+
+
+def parse_fwupd_updates(text: str) -> list[FirmwareUpdate]:
+    """The devices in `fwupdmgr get-updates --json` output, one update each.
+
+    Each device lists only releases newer than what it runs, newest first, so
+    the first is the one `fwupdmgr update` installs. Raises ValueError for
+    output that is not the JSON fwupdmgr writes.
+    """
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError("not a JSON object")
+    updates = []
+    for dev in data.get("Devices") or []:
+        releases = dev.get("Releases") or []
+        if not releases:
+            continue
+        flags = dev.get("Flags") or []
+        updates.append(
+            FirmwareUpdate(
+                device=str(dev.get("Name") or dev.get("DeviceId") or "Unknown device"),
+                device_id=str(dev.get("DeviceId") or ""),
+                installed=str(dev.get("Version") or ""),
+                version=str(releases[0].get("Version") or ""),
+                vendor=str(dev.get("Vendor") or ""),
+                summary=str(releases[0].get("Summary") or ""),
+                needs_reboot="needs-reboot" in flags,
+                needs_power="require-ac" in flags,
+            )
+        )
+    return updates
+
+
+def check_firmware(timeout: int = 120) -> FirmwareResult:
+    """Ask fwupd which devices have newer firmware. Never raises.
+
+    First `fwupdmgr refresh`, because nothing else keeps the list of available
+    firmware current: openSUSE ships fwupd-refresh.timer switched off, and this
+    app switches off Discover's notifier, which would otherwise do it. The
+    refresh downloads only when its copy is more than a day old (the LVFS's
+    own RefreshInterval) and otherwise answers "Metadata is up to date", so
+    checking as often as the package check costs nothing. Its result is not
+    looked at: with no network the copy already here still answers the
+    question below. `get-updates` itself reads only what is on this computer.
+    """
+    if shutil.which("fwupdmgr") is None:
+        return FirmwareResult(available=False)
+    try:
+        subprocess.run(
+            ["fwupdmgr", "refresh", *_FWUPDMGR_QUIET],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
+        )
+        proc = subprocess.run(
+            [
+                "fwupdmgr", "get-updates", *_FWUPDMGR_QUIET,
+                "--no-unreported-check", "--no-metadata-check", "--no-remote-check",
+            ],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
+        )
+    except FileNotFoundError:
+        return FirmwareResult(available=False)
+    except subprocess.TimeoutExpired:
+        return FirmwareResult(error="fwupdmgr timed out")
+    try:
+        data = json.loads(proc.stdout or "{}")
+    except ValueError:
+        data = None
+    if isinstance(data, dict) and isinstance(data.get("Error"), dict):
+        err = data["Error"]
+        if err.get("Code") == _FWUPD_NOTHING_TO_DO:
+            return FirmwareResult()
+        return FirmwareResult(error=str(err.get("Message") or "fwupdmgr failed"))
+    try:
+        return FirmwareResult(updates=parse_fwupd_updates(proc.stdout))
+    except (ValueError, AttributeError, TypeError):
+        detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        return FirmwareResult(
+            error=detail[-1] if detail else f"fwupdmgr exited {proc.returncode}"
+        )

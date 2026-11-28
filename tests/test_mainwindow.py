@@ -35,6 +35,8 @@ from tumbleweed_updater.settings import (
 from tumbleweed_updater.sources import (
     NEEDS_A_DECISION,
     Action,
+    FirmwareResult,
+    FirmwareUpdate,
     Package,
     UpdateStatus,
     ZypperResult,
@@ -97,9 +99,26 @@ def window(app, isolated_config_home, monkeypatch):
     monkeypatch.setattr(
         "tumbleweed_updater.workers.FlatpakChecker.start", lambda self: None
     )
+    # ...and to fwupdmgr. Counted, so a test can see whether one was started.
+    started = []
+    monkeypatch.setattr(
+        "tumbleweed_updater.workers.FirmwareChecker.start",
+        lambda self: started.append(True),
+    )
     win = MainWindow(SettingsStore(), _StubPrivileged())
+    win.firmware_checks_started = started
     yield win
     win.close()
+
+
+@pytest.fixture
+def prefs_restored(isolated_config_home):
+    """Put the preferences back afterwards. Qt caches the config file for the
+    whole process (see isolated_config_home), so a preference a test saves is
+    otherwise still there for every test after it."""
+    before = SettingsStore().load()
+    yield
+    SettingsStore().save(before)
 
 
 def _pump_until(predicate, timeout_ms=5000):
@@ -1411,7 +1430,9 @@ def test_flatpak_asks_nothing_when_zypper_asks_nothing(
 
 
 @pytest.mark.parametrize("cleanup", [True, False])
-def test_flatpak_tidying_follows_free_up_disk_space(window, monkeypatch, cleanup):
+def test_flatpak_tidying_follows_free_up_disk_space(
+    window, monkeypatch, cleanup, prefs_restored
+):
     prefs = SettingsStore().load()
     SettingsStore().save(replace(prefs, cleanup_after_update=cleanup))
     steps = _flatpak_only(window, monkeypatch, no_confirm=False)
@@ -1540,3 +1561,105 @@ def test_the_slow_server_preference_reaches_the_check_and_the_update(
     assert ("--allow-slow-mirrors" in argv) is (not skip)
     note = "Wait for slow download servers instead of moving on"
     assert (note in window._terminal.buffer_text()) is (not skip)
+
+
+# --------------------------------------------------------------------------- #
+# Firmware: a third group, counted like the others, last in the run
+
+
+def _gpu(**kw):
+    return FirmwareUpdate(
+        "Radeon RX 9070 XT", installed="100", version="101", vendor="AMD", **kw
+    )
+
+
+def _with_firmware(win, *updates):
+    win._on_firmware_result(FirmwareResult(updates=list(updates)))
+
+
+def _top_rows(win):
+    return [win._tree.topLevelItem(i) for i in range(win._tree.topLevelItemCount())]
+
+
+def test_firmware_is_its_own_group_explained_in_its_name(window):
+    _with_firmware(window, _gpu(needs_reboot=True))
+    (group,) = _top_rows(window)
+    assert group.text(0) == (
+        "Firmware (the built-in software for your computer's hardware)"
+    )
+    row = group.child(0)
+    assert [row.text(i) for i in range(3)] == ["Radeon RX 9070 XT", "100", "101"]
+    assert "restarts" in row.toolTip(0)
+    assert window._chk_firmware.isChecked() and window._chk_firmware.isEnabled()
+
+
+def test_firmware_counts_in_the_headline_and_the_tray(window):
+    window.apply_zypper_status(UpdateStatus(zypper=ZypperResult(packages=[
+        Package("firefox", Action.UPGRADE, "146.0", "145.0", "x86_64"),
+    ])))
+    _with_firmware(window, _gpu())
+    assert window._headline.text() == "2 updates available"
+    assert window._tray_state() == (TrayState.UPDATES, "2 updates available")
+
+
+def test_firmware_switched_off_is_neither_shown_nor_counted_nor_checked(
+    window, prefs_restored
+):
+    SettingsStore().save(replace(SettingsStore().load(), include_firmware=False))
+    _with_firmware(window, _gpu())
+    assert _top_rows(window) == []
+    assert window._tray_state()[0] is TrayState.IDLE
+    window._on_check_clicked()
+    assert window.firmware_checks_started == []
+
+
+def test_a_check_looks_for_firmware_too(window):
+    window._on_check_clicked()
+    assert window.firmware_checks_started == [True]
+
+
+def test_a_failed_firmware_check_is_not_a_problem_to_show(window):
+    window._on_firmware_result(FirmwareResult(error="Failed to connect to daemon"))
+    assert window._tray_state()[0] is TrayState.IDLE
+    assert not window._banner.isVisibleTo(window)
+
+
+def _run_steps(win, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(
+        type(win._runner), "start", lambda self, steps: seen.setdefault("s", steps)
+    )
+    win._on_update_clicked()
+    return seen.get("s")
+
+
+def test_firmware_alone_runs_one_firmware_step(window, monkeypatch):
+    _with_firmware(window, _gpu(needs_power=True))
+    steps = _run_steps(window, monkeypatch)
+    assert [s.argv[-1] for s in steps] == ["--firmware"]
+    text = window._terminal.buffer_text()
+    assert "Firmware update. It asks before it installs anything" in text
+    assert "Keep the computer plugged in" in text
+
+
+def test_unticking_firmware_leaves_it_out_of_the_run(window, monkeypatch):
+    window.apply_zypper_status(UpdateStatus(zypper=ZypperResult(packages=[
+        Package("firefox", Action.UPGRADE, "146.0", "145.0", "x86_64"),
+    ])))
+    _with_firmware(window, _gpu())
+    window._chk_firmware.setChecked(False)
+    steps = _run_steps(window, monkeypatch)
+    assert not any("--firmware" in s.argv for s in steps)
+    assert "Keep the computer plugged in" not in window._terminal.buffer_text()
+
+
+@pytest.mark.parametrize("needs_reboot", [True, False])
+def test_firmware_that_needs_a_restart_gets_the_restart_offer(
+    window, monkeypatch, needs_reboot
+):
+    _with_firmware(window, _gpu(needs_reboot=needs_reboot))
+    _run_steps(window, monkeypatch)
+    offered = []
+    monkeypatch.setattr(window, "_handle_reboot_needed", lambda: offered.append(True))
+    window._on_run_finished(True, "All updates completed.")
+    assert bool(offered) is needs_reboot

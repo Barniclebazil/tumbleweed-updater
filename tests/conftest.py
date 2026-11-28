@@ -19,3 +19,19 @@ def _no_speed_test_on_the_network(request, monkeypatch):
     from tumbleweed_updater import mirrorspeed
 
     monkeypatch.setattr(mirrorspeed, "run_speed_test", lambda: mirrorspeed.SpeedTest())
+
+
+@pytest.fixture(autouse=True)
+def _no_real_fwupdmgr(request, monkeypatch):
+    """The window starts a firmware check alongside every update check, and
+    the real one runs fwupdmgr, which may download from the LVFS. The stand-in
+    says fwupd is not installed, so the window shows no firmware group unless
+    a test gives it one. test_firmware tests the real function with stand-ins
+    for subprocess."""
+    if request.module.__name__.endswith("test_firmware"):
+        return
+    from tumbleweed_updater import sources
+
+    monkeypatch.setattr(
+        sources, "check_firmware", lambda: sources.FirmwareResult(available=False)
+    )

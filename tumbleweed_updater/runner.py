@@ -11,6 +11,8 @@ widget:
 3. ``flatpak --user update``               - per-user Flatpaks.
 4. ``flatpak --user uninstall --unused``   - only with "Free up disk space";
    the system-wide runtimes are tidied inside step 2.
+5. ``pkexec run-update --firmware``       - firmware through fwupd, as root,
+   last, so that a refusal (on battery, say) holds up none of the software.
 
 If a step exits non-zero the queue stops and the failure is reported; the user
 can rerun. A step marked ``best_effort`` is the exception: it is tidying after
@@ -107,6 +109,7 @@ class UpdateRunner(QObject):
         do_flatpak_user: bool = False,
         flatpak_yes: bool = False,
         allow_slow_mirrors: bool = False,
+        do_firmware: bool = False,
     ) -> list[Step]:
         steps: list[Step] = []
         yes = ["-y"] if flatpak_yes else []
@@ -162,6 +165,15 @@ class UpdateRunner(QObject):
                         best_effort=True,
                     )
                 )
+        if do_firmware:
+            # Never -y: see FWUPDMGR_UPDATE in helper/run-update.
+            steps.append(
+                Step(
+                    "Updating firmware",
+                    ["pkexec", resolve_helper(HELPER_RUN_UPDATE), "--firmware"],
+                    "The firmware update",
+                )
+            )
         return steps
 
     def start(self, steps: list[Step]) -> None:

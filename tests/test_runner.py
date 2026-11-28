@@ -376,3 +376,18 @@ def test_a_failed_best_effort_step_does_not_fail_the_run(app):
     assert results[0][0] is True
     assert "STILL_RUNS" in term.buffer_text()
     assert "did not work (exit 1)" in term.buffer_text()
+
+
+def test_firmware_is_the_last_step_and_never_gets_yes(app):
+    runner = UpdateRunner(TerminalWidget())
+    steps = runner.build_queue(
+        do_zypper=True,
+        do_flatpak_system=True,
+        do_flatpak_user=True,
+        cleanup=True,
+        flatpak_yes=True,
+        do_firmware=True,
+    )
+    assert steps[-1].argv == ["pkexec", resolve_helper(HELPER_RUN_UPDATE), "--firmware"]
+    assert not steps[-1].best_effort and not steps[-1].counts_packages
+    assert not any("--firmware" in s.argv for s in steps[:-1])
