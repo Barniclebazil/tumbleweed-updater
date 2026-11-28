@@ -90,22 +90,6 @@ def test_the_window_icon_follows_the_tray_style_and_the_theme_colour(app):
     )
 
 
-def test_the_title_bar_has_its_own_drawing_of_the_tumbleweed_mark(app):
-    """The one exception. A decoration asks for 16px, where the openSUSE logo
-    is a wide, thin lemniscate that arrives as a smudge, so the window icon
-    takes tumbleweed-window.svg instead. The tray keeps the logo."""
-    svg = Path(resources.style_icon_file("tumbleweed-window")).read_text()
-    from_window_file = icons._render(svg, icons.text_color(), title_bar=True)
-    assert (
-        icons.window_icon("tumbleweed").pixmap(32, 32).toImage()
-        == from_window_file.pixmap(32, 32).toImage()
-    )
-    assert (
-        icons.window_icon("tumbleweed").pixmap(32, 32).toImage()
-        != icons.idle_icon("tumbleweed", icons.text_color()).pixmap(32, 32).toImage()
-    )
-
-
 def test_the_colour_reaches_the_rendered_pixels(app):
     """What makes following the theme possible at all: the style SVGs paint in
     currentColor, and _render() substitutes it."""
@@ -118,10 +102,10 @@ def test_the_colour_reaches_the_rendered_pixels(app):
 
 def test_the_style_icons_still_recolour_themselves():
     """The tray and the window tint these at runtime and must keep being able
-    to. Every file in the directory, not just the ICON_STYLES keys, so the
-    title-bar drawings are covered as well."""
+    to. Every file in the directory, not just the ICON_STYLES keys, so a
+    drawing that is not offered as a style is covered as well."""
     svgs = sorted((REPO_ROOT / "data" / "icons" / "styles").glob("*.svg"))
-    assert len(svgs) > len(ICON_STYLES)
+    assert len(svgs) >= len(ICON_STYLES)
     for path in svgs:
         assert "currentColor" in path.read_text(), path.name
 
@@ -158,36 +142,61 @@ def test_small_sizes_are_drawn_solid(app):
         assert average_alpha(deepened.toImage()) > average_alpha(plain.toImage()), style
 
 
-def test_a_title_bar_drawing_has_hard_edges(app):
-    """The finding this whole icon hunt turned on: a Breeze title bar draws a
-    partly transparent pixel far darker than it should, so a smooth rendering
-    arrives as a smudge. Every small pixmap of a title-bar drawing is
-    therefore all or nothing, and the larger ones, which the task switcher
-    uses, are left smooth."""
-    icon = icons.window_icon("tumbleweed")
+def test_the_window_icon_is_the_tray_mark_for_every_style(app):
+    """There is no separate title-bar drawing any more. At the sizes nothing
+    corrects, the window icon is exactly the tray's idle icon."""
+    for style in ICON_STYLES:
+        size = icons._CORRECT_UPTO + 8
+        assert (
+            icons.window_icon(style).pixmap(size, size).toImage()
+            == icons.idle_icon(style, icons.text_color()).pixmap(size, size).toImage()
+        ), style
 
-    for size in (14, 16, icons._HARDEN_UPTO):
-        image = icon.pixmap(size, size).toImage()
-        alphas = {
-            image.pixelColor(x, y).alpha()
-            for y in range(image.height())
-            for x in range(image.width())
-        }
-        assert alphas <= {0, 255}, (size, sorted(alphas))
 
-    big = icon.pixmap(48, 48).toImage()
+def test_small_window_icons_are_premultiplied_twice(app):
+    """The correction for the title bar (see icons._CORRECT_UPTO). KWin turns a
+    pixel's colour back into straight colour and then blends it as though it
+    were premultiplied, so each small pixmap's colour is multiplied by its
+    alpha once more beforehand. Solid and empty pixels are left exactly as
+    they were, so only the soft edge changes."""
+    from PySide6.QtGui import QImage
+
+    white = QColor("#ffffff")
+    for size in (14, 16, icons._CORRECT_UPTO):
+        plain = icons.idle_icon("tumbleweed", white).pixmap(size, size).toImage()
+        plain = plain.convertToFormat(QImage.Format_ARGB32_Premultiplied)
+        corrected = icons._render(
+            Path(resources.style_icon_file("tumbleweed")).read_text(),
+            white,
+            title_bar=True,
+        ).pixmap(size, size).toImage()
+        corrected = corrected.convertToFormat(QImage.Format_ARGB32_Premultiplied)
+
+        soft = 0
+        for y in range(size):
+            for x in range(size):
+                alpha = plain.pixelColor(x, y).alpha()
+                assert corrected.pixelColor(x, y).alpha() == alpha
+                # The stored (premultiplied) red channel, before and after.
+                before = (plain.pixel(x, y) >> 16) & 0xFF
+                after = (corrected.pixel(x, y) >> 16) & 0xFF
+                if alpha in (0, 255):
+                    assert after == before, (size, x, y)
+                else:
+                    soft += 1
+                    assert abs(after - round(before * alpha / 255)) <= 1, (size, x, y)
+        assert soft, size
+
+
+def test_large_window_icons_are_left_smooth(app):
+    """Above the correction the pixmaps are the plain smooth rendering, for
+    the task manager and switcher, which blend correctly."""
+    big = icons.window_icon("tumbleweed").pixmap(48, 48).toImage()
     assert any(
         0 < big.pixelColor(x, y).alpha() < 255
         for y in range(big.height())
         for x in range(big.width())
     )
-
-
-def test_a_title_bar_drawing_is_rendered_as_drawn(app):
-    """It is drawn on a 14-unit grid for the 14px the decoration asks for, so
-    the deepening, which is for artwork that was not, stays out of its way."""
-    assert icons._passes(16, deepen=False) == 0
-    assert icons._passes(16) == 2
 
 
 def test_large_sizes_are_left_alone(app):

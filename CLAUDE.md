@@ -93,32 +93,36 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
   this machine that the title bar follows it: the session is Wayland, KWin
   advertises `xdg_toplevel_icon_manager_v1` and Qt 6.11 implements it, so
   `setWindowIcon()` is what the decoration draws rather than the desktop file.
-  **The title bar cannot draw a half-transparent pixel.** Measured, not
-  assumed: three test windows were given the same mark rendered three ways and
-  the screenshot's pixels dumped. With ordinary antialiasing every partly
-  covered pixel came back *darker than the title bar behind it*, near black,
-  and only the fully opaque ones came through white; with the alpha forced to
-  nothing or all, the mark drew exactly as designed. That, not the artwork, is
-  why three attempts at this icon in a row looked like a smudge. The same
-  probe established the size: the decoration asks for **14px** (a coloured
-  test pixmap at one size proves which buffer it takes), so `_SIZES` starts at
-  12, and without a 14 in it Qt handed over the 16 scaled down, which softened
-  everything again.
-  So the window icon takes its own drawing where a style ships one:
-  `<style>-window.svg` (`_WINDOW_SUFFIX`, `_window_svg()`), rendered with
-  `_render(..., title_bar=True)`, which skips `_DEEPEN` and **hardens** every
-  pixmap up to `_HARDEN_UPTO` (24) to all-or-nothing alpha at `_HARDEN_AT`.
-  Above that it stays smooth, for the task switcher, which composites
-  properly. Only `tumbleweed` ships one: two rings that meet, on a **14-unit
-  grid** so one unit is one pixel. The crossing is gone deliberately — the
-  openSUSE logo and Lucide's `infinity` both draw the mark as a line crossing
-  itself, and at this size the two strokes fuse into a white lump.
+  **The title bar gets a partly transparent pixel's colour wrong.** Measured
+  on 28/11/2026 (KWin 6.8.3, Qt 6.12.0, Breeze) with test windows whose icon
+  is an alpha ramp in four colours, pixels dumped from the screenshot: a pixel
+  of colour C at alpha a comes back, per channel, as
+  `(C + background × (1 − a))` wrapped past 255. Its colour arrives
+  un-premultiplied and is then blended as premultiplied, so white wraps to
+  near black: the "dark smudge" behind every earlier attempt at this icon.
+  Ruled out: Qt's own painting (the same blend in-process is right), the
+  screenshot (a full-screen capture matches), and this machine's translucent
+  title bar (Breeze Dark's opaque one, set on the test window alone through
+  `KDE_COLOR_SCHEME_PATH`, does the same). It happens to alpha already in the
+  pixmap, whether the pixmaps are ours or a theme icon KWin loads by name
+  (KWin prefers the name, `set_name`, over the buffers when it can resolve
+  it); a pixmap KWin scales on the way in blends correctly. The probe also
+  established the size: the decoration asks for **14px**, so `_SIZES` starts
+  at 12, and without a 14 in it Qt handed over the 16 scaled down.
+  The fix is `_premultiply_again()`: every window-icon pixmap up to
+  `_CORRECT_UPTO` (24) has its colour multiplied by its alpha once more, which
+  the faulty step divides back out; verified on the same ramps. If KWin is
+  ever fixed, an edge pixel shows a²·C instead of a·C, a slightly finer line
+  rather than a black one. Above 24 nothing is corrected, for the task manager
+  and switcher. This replaced a 1-bit "hardened" rendering and a separate
+  two-ring `tumbleweed-window.svg`, which were the workaround before the cause
+  was known and looked pixelated. The window icon is now the tray's own
+  drawing in every style (`_render(..., title_bar=True)`), deepened by
   `_DEEPEN` (supersample, then lay the result over itself once or twice at
-  24px and below) stays for everything else, and is what keeps the tray's own
-  artwork from going grey at small sizes. The tray, the settings preview and
-  the launcher all still draw `tumbleweed.svg`. The title bar, the task
-  manager and the task switcher share the one QIcon from `setWindowIcon()`, so
-  they cannot differ.
+  24px and below), which keeps line art from going grey at small sizes. With
+  the colour right, the full Tumbleweed mark reads cleanly at 14px. The title
+  bar, the task manager and the task switcher share the one QIcon from
+  `setWindowIcon()`, so they cannot differ.
   The **launcher entry** is the exception, `data/icons/tumbleweed-updater.svg`,
   which carries a literal `#73ba25` rather than `currentColor`: the launcher is
   handed that file as it is, there is no runtime to tint it in, and

@@ -144,7 +144,3 @@ logos, recoloured to a single `currentColor` so they follow the Plasma theme:
 
 Both marks are trademarks of SUSE LLC and are used here only to identify the
 distribution this tool updates.
-
-The window's own icon, `data/icons/styles/tumbleweed-window.svg`, is drawn
-here rather than taken from anywhere: a title bar asks for 14 pixels, and
-neither logo above is legible that small.
