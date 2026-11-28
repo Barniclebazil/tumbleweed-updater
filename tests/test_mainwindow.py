@@ -60,7 +60,8 @@ class _StubPrivileged(QObject):
     def repos_running(self) -> bool:
         return False
 
-    def run_check(self) -> bool:
+    def run_check(self, allow_slow_mirrors: bool = False) -> bool:
+        self.last_allow_slow_mirrors = allow_slow_mirrors
         self.checks_started += 1
         return True
 
@@ -1504,3 +1505,25 @@ def test_the_tray_says_up_to_date_in_the_headline_s_words(window):
 def test_the_menu_lists_snapshots_first_and_quit_last(window):
     texts = [a.text() for a in window._menu_btn.menu().actions() if not a.isSeparator()]
     assert texts == ["Snapshots…", "Settings…", "About Tumbleweed Updater", "Quit"]
+
+
+# True last: QSettings keeps the first config path it saw for the whole run,
+# so what this saves outlives the test, and the default is what to leave behind.
+@pytest.mark.parametrize("skip", [False, True])
+def test_the_slow_server_preference_reaches_the_check_and_the_update(
+    window, monkeypatch, skip
+):
+    SettingsStore().save(replace(SettingsStore().load(), skip_slow_mirrors=skip))
+    window._start_check(clear_deferral=False)
+    assert window._privileged.last_allow_slow_mirrors is (not skip)
+
+    _ready_to_update(window)
+    seen = {}
+    monkeypatch.setattr(
+        type(window._runner), "start", lambda self, s: seen.setdefault("s", s)
+    )
+    window._on_update_clicked()
+    argv = seen["s"][0].argv
+    assert ("--allow-slow-mirrors" in argv) is (not skip)
+    note = "Wait for slow download servers instead of moving on"
+    assert (note in window._terminal.buffer_text()) is (not skip)

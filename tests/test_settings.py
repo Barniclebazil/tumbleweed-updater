@@ -509,3 +509,11 @@ def test_konsole_gives_its_colours_and_its_font(monkeypatch):
     assert (a.font_family, a.font_size, a.bg, a.colours) == (
         "Hack", 9, "#010203", THEMES["nord"].colours,
     )
+
+
+def test_skip_slow_mirrors_defaults_on_and_round_trips(app):
+    assert Prefs().skip_slow_mirrors is True
+    store = SettingsStore()
+    assert store.load().skip_slow_mirrors is True
+    store.save(Prefs(skip_slow_mirrors=False))
+    assert store.load().skip_slow_mirrors is False

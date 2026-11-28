@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import datetime
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -44,7 +45,13 @@ _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if os.path.isdir(os.path.join(_REPO, "tumbleweed_updater")):
     sys.path.insert(0, _REPO)
 
-from tumbleweed_updater import packagekit, repos, sources, statusfile  # noqa: E402
+from tumbleweed_updater import (  # noqa: E402
+    mirrorspeed,
+    packagekit,
+    repos,
+    sources,
+    statusfile,
+)
 from tumbleweed_updater.paths import HELPER_RUN_UPDATE, resolve_helper  # noqa: E402
 from tumbleweed_updater.sources import UpdateStatus  # noqa: E402
 
@@ -71,8 +78,8 @@ def _snapshots_ok() -> bool:
     return rpm.returncode == 0
 
 
-def _refresh() -> tuple[str | None, bool, str]:
-    """Run ``zypper refresh``.
+def _refresh(extra_env: dict[str, str] | None = None) -> tuple[str | None, bool, str]:
+    """Run ``zypper refresh``, with *extra_env* on top of ours.
 
     Returns ``(error_message, locked, output)``. *locked* is True only when the
     failure was specifically a zypp lock conflict (exit code 7) - the one
@@ -90,7 +97,7 @@ def _refresh() -> tuple[str | None, bool, str]:
             # every language, but pinning the locale keeps the rest of the
             # output predictable too, and costs nothing here: no human reads
             # it, the window builds its own wording.
-            env={**os.environ, "LC_ALL": "C"},
+            env={**os.environ, "LC_ALL": "C", **(extra_env or {})},
         )
     except FileNotFoundError:
         return "zypper is not installed", False, ""
@@ -103,6 +110,29 @@ def _refresh() -> tuple[str | None, bool, str]:
             message = f"zypper refresh exited {proc.returncode}"
         return message, proc.returncode == sources.ZYPPER_EXIT_ZYPP_LOCKED, output
     return None, False, output
+
+
+def _refresh_skipping_slow(
+    extra_env: dict[str, str],
+) -> tuple[str | None, bool, str]:
+    """Refresh with the speed test's minimum, falling back to none.
+
+    The minimum is a small fraction of what the fastest server managed seconds
+    earlier, so every server falling under it should not happen. If it does
+    (the line dropped, or the test was unlucky), the minimum is what failed the
+    refresh, and one more without it is exactly today's behaviour. zypper's
+    output cannot tell that apart from a server that never answered, which
+    therefore costs a second try.
+    """
+    result = _refresh(extra_env)
+    error, _, output = result
+    if extra_env and error and mirrorspeed.timed_out(output):
+        sys.stderr.write(
+            "check: a download timed out; trying once more without skipping "
+            "slow servers\n"
+        )
+        return _refresh({})
+    return result
 
 
 def _failed_sources(refresh_output: str) -> list[tuple[str, str]]:
@@ -127,12 +157,14 @@ def _failed_sources(refresh_output: str) -> list[tuple[str, str]]:
 
 
 def main() -> int:
-    # This helper takes no arguments at all. polkit's exec.path annotation pins
-    # the program but never its argv, so anything at all is refused here rather
-    # than parsed. It used to accept --no-wait-for-packagekit, which carried a
-    # preference the scheduled run could not read anyway; waiting is now simply
-    # what it does.
-    if sys.argv[1:]:
+    # One option at most, matched whole. polkit's exec.path annotation pins the
+    # program but never its argv, so anything else is refused rather than
+    # parsed. The scheduled run passes nothing, so it always skips slow
+    # servers: it runs as root from a timer and cannot read the user's
+    # preference. The GUI passes the option when the Settings tickbox is off.
+    # (An older --no-wait-for-packagekit is refused like anything else:
+    # waiting for the lock is simply what this does.)
+    if sys.argv[1:] not in ([], [mirrorspeed.ALLOW_SLOW_MIRRORS]):
         sys.stderr.write(
             "check: refusing unrecognised option(s): "
             + " ".join(sys.argv[1:])
@@ -146,6 +178,13 @@ def main() -> int:
             "check: an upgrade is running; leaving the last result alone\n"
         )
         return 0
+
+    # Once, before the lock loop: the answer does not change between attempts,
+    # and the test takes a few seconds.
+    if sys.argv[1:]:
+        speed = mirrorspeed.SpeedTest()
+    else:
+        speed = mirrorspeed.run_speed_test()
 
     attempts = 0
     refresh_error: str | None = None
@@ -161,7 +200,10 @@ def main() -> int:
         # between attempts. The wait is short because this loop's own retry
         # delay already provides most of the patience.
         _, lock_detail = packagekit.wait_for_lock(timeout_s=packagekit.QUICK_WAIT_S)
-        refresh_error, refresh_locked, refresh_output = _refresh()
+        with mirrorspeed.zypp_env(speed) as extra_env:
+            refresh_error, refresh_locked, refresh_output = _refresh_skipping_slow(
+                extra_env
+            )
         zypper = sources.check_zypper()
 
         still_locked = zypper.error is not None and (zypper.locked or refresh_locked)
@@ -211,5 +253,11 @@ def main() -> int:
     return 0
 
 
+def _exit_on_sigterm(_signum, _frame) -> None:
+    """Unwind on SIGTERM, so the speed test's config file is deleted."""
+    raise SystemExit(143)  # 128 + SIGTERM, the shell's convention
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, _exit_on_sigterm)
     sys.exit(main())

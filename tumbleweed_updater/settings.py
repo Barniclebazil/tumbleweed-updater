@@ -98,6 +98,8 @@ class Prefs:
     # Update behaviour toggles (all map to well-known zypper dup options).
     dup_allow_vendor_change: bool = False
     dup_non_interactive: bool = False
+    # Whether the helpers drop download servers far slower than the rest.
+    skip_slow_mirrors: bool = True
     cleanup_after_update: bool = True
     reboot_action: str = DEFAULT_REBOOT_ACTION  # key of REBOOT_ACTIONS
     # When the window returns to its clean state (key of RESET_AFTER_UPDATE).
@@ -179,6 +181,9 @@ class SettingsStore:
             dup_non_interactive=_as_bool(
                 s.value("zypper/nonInteractive", d.dup_non_interactive)
             ),
+            skip_slow_mirrors=_as_bool(
+                s.value("update/skipSlowMirrors", d.skip_slow_mirrors)
+            ),
             cleanup_after_update=_as_bool(
                 s.value("update/cleanup", d.cleanup_after_update)
             ),
@@ -217,6 +222,7 @@ class SettingsStore:
         # downloads every package before installing any unless told
         # "--download as-needed", so it changed nothing and is gone.
         s.remove("zypper/downloadInAdvance")
+        s.setValue("update/skipSlowMirrors", p.skip_slow_mirrors)
         s.setValue("update/cleanup", p.cleanup_after_update)
         s.setValue("update/rebootAction", p.reboot_action)
         s.setValue("update/resetAfter", p.reset_after_update)

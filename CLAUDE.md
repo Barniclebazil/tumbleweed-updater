@@ -176,6 +176,49 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
   after every package had installed, so the run was reported as failed and the
   Flatpak steps skipped. Measured on zypper 1.14.101. A user's own shell has
   `less`, which is why `sudo zypper dup` never showed it.
+* **`mirrorspeed.py`** (Qt-free) is "Skip slow download servers" (Settings →
+  Update behaviour, `Prefs.skip_slow_mirrors`, on by default). openSUSE sends
+  each download to one of a few mirrors, and libzypp moves on only when a
+  download *fails*. A mirror that trickles never fails. Measured 28/11/2026:
+  `mirror.waft.cc` sent 3-30 KB/s while the others managed 7-26 MB/s, and held
+  a check for the full 10 minutes of `helper/check`'s refresh timeout and the
+  last file of an update for as long again. libzypp 17.38 can drop a slow
+  transfer, through `download.min_download_speed` +
+  `download.min_download_speed_time`, which are off by default. Measured: the
+  refresh and the dup's parallel preloader both obey them and try the next
+  mirror ("Operation too slow ... trying next mirror"). **If every server is
+  under the minimum**, the refresh fails and the commit aborts with "Some
+  packages could not be provided", having installed nothing; a
+  `--download-only` run even exited 0. Hence a minimum worked out each time,
+  never a fixed one. Both helpers call `run_speed_test()` first. It reads the
+  first 2 MB of the Tumbleweed `primary` list from each mirror in `?mirrorlist`
+  (at most `MAX_SERVERS`), all at once in daemon threads under one 2.5 s
+  deadline, so a stalled server is left behind rather than waited for, and
+  never raises. The minimum is fastest/25 (five parallel downloads share the
+  line), capped at `CEILING` = 256 KB/s, and is not set at all below
+  `SLOW_CONNECTION` (512 KB/s), or for a sample under `MIN_SAMPLE`, which keeps
+  a sign-in page from looking fast. The cap is low because the minimum applies
+  to **every** source, and one without mirrors (VLC, Packman) has nothing to
+  move on to. There is no environment variable for these options; `ZYPP_CONF`
+  is the only per-run route and it **replaces** libzypp's own config parsing,
+  so `zypp_config()` concatenates what libzypp would read (zypp.conf(5), FILES:
+  `/etc/zypp/zypp.conf` else `/usr/etc/zypp/zypp.conf`, then both
+  `zypp.conf.d/*.conf` with `/etc` winning a name, in name order) and appends
+  the minimum. Verified through zypper's log that `multiversion.kernels` is
+  kept. An administrator's own `download.min_download_speed` wins, and the
+  terminal says so (`summary(applied=False)`). **The overnight timer always
+  does this**, since it passes no arguments and cannot read preferences (the
+  user's decision); the GUI passes `--allow-slow-mirrors` (`ALLOW_SLOW_MIRRORS`,
+  stripped by `run-update`'s `_split_own_options()`) when the tickbox is off.
+  The refresh cannot tell "every mirror was under the minimum" from "a server
+  never answered" (both end in `Curl error (28)`, and nothing per mirror is
+  printed), so on any timeout with a minimum in force each helper refreshes
+  once more without it (`timed_out()`). A dead server therefore costs a second
+  try. The dup's output goes straight to the terminal and is not read, so a
+  failed dup with a minimum only prints `_SLOW_SERVERS_HINT`. The test goes
+  direct, not through zypper's proxy: behind a mandatory proxy it fails, which
+  means no minimum. `tests/conftest.py` stubs `run_speed_test` for every test
+  but `test_mirrorspeed.py`, which would otherwise time real mirrors.
 * **`terminal.py`** is a real terminal: `pty_session.py` runs the child on a PTY
   wired to a `QSocketNotifier`; `_Screen` subclasses `pyte.Screen` to keep a
   scrollback deque. `runner.py` drives a queue of steps (zypper dup → flatpak
@@ -259,8 +302,8 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
   never a case for switching it off (PackageKit's transactions are short, the
   alternative is a hard failure, and nothing is cancelled or killed), and the
   scheduled check could not read the preference anyway, running as root from a
-  timer with no session. `helper/check` now refuses *any* argument, which is
-  simpler than an allow-list of one.
+  timer with no session. `helper/check` refuses every argument except
+  `--allow-slow-mirrors` (see `mirrorspeed.py`), alone.
   `helper/check` puts `still_locked` into `ZypperResult.locked`, which
   `statusfile` carries to the GUI so `MainWindow._render()` can give the orange
   banner its "Wait for it and retry" button (`workers.LockWaiter` keeps the poll
@@ -573,8 +616,8 @@ the source tarball. See `promo/README.md`.
 
 * GUI modules may import Qt freely; `sources.py`, `statusfile.py`,
   `intervals.py`, `dupargs.py`, `paths.py`, `snapshots.py`, `packagekit.py`,
-  `autostart.py`, `repos.py`, `progress.py`, `termthemes.py`, `konsole.py`
-  must stay Qt-free (imported by the root helpers, by both the dialog and
+  `autostart.py`, `repos.py`, `progress.py`, `mirrorspeed.py`,
+  `termthemes.py`, `konsole.py` must stay Qt-free (imported by the root helpers, by both the dialog and
   `app.py`, or kept so to be testable without a display).
 * Anything the user reads about a failure is written for someone who has never
   heard of a repository: no "repository", "metadata", "refresh" or exit codes

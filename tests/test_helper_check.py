@@ -38,13 +38,23 @@ def main_env(monkeypatch):
     # override this again.
     monkeypatch.setattr(helper_check, "_failed_sources", lambda output: [])
     monkeypatch.setattr(helper_check.time, "sleep", lambda s: None)
+    # No network in tests: a speed test that found nothing sets no minimum.
+    speed_tests = {"n": 0}
+
+    def fake_speed_test():
+        speed_tests["n"] += 1
+        return helper_check.mirrorspeed.SpeedTest()
+
+    monkeypatch.setattr(
+        helper_check.mirrorspeed, "run_speed_test", fake_speed_test
+    )
     written = {}
     monkeypatch.setattr(
         helper_check.statusfile,
         "write",
         lambda status: written.__setitem__("status", status),
     )
-    return {"written": written, "waits": wait_calls}
+    return {"written": written, "waits": wait_calls, "speed_tests": speed_tests}
 
 
 def test_refresh_reports_locked_on_exit_code_7(monkeypatch):
@@ -77,7 +87,7 @@ def test_refresh_preserves_multiline_message(monkeypatch):
 def test_main_retries_then_succeeds(monkeypatch, main_env):
     calls = {"n": 0}
 
-    def fake_refresh():
+    def fake_refresh(env=None):
         calls["n"] += 1
         if calls["n"] < 2:
             return "System management is locked...", True, ""
@@ -103,7 +113,7 @@ def test_main_retries_then_succeeds(monkeypatch, main_env):
 
 
 def _always_locked(monkeypatch):
-    monkeypatch.setattr(helper_check, "_refresh", lambda: ("locked", True, ""))
+    monkeypatch.setattr(helper_check, "_refresh", lambda env=None: ("locked", True, ""))
     monkeypatch.setattr(
         helper_check.sources,
         "check_zypper",
@@ -151,7 +161,7 @@ def test_main_refuses_an_unknown_argument(monkeypatch, main_env, capsys):
 def test_main_does_not_retry_non_lock_errors(monkeypatch, main_env):
     calls = {"n": 0}
 
-    def fake_refresh():
+    def fake_refresh(env=None):
         calls["n"] += 1
         return None, False, ""
 
@@ -181,7 +191,7 @@ def test_main_does_not_retry_non_lock_errors(monkeypatch, main_env):
 
 def test_a_source_that_could_not_be_reached_is_recorded(monkeypatch, main_env):
     monkeypatch.setattr(
-        helper_check, "_refresh", lambda: ("Repository 'VLC' is invalid.", False, "out")
+        helper_check, "_refresh", lambda env=None: ("Repository 'VLC' is invalid.", False, "out")
     )
     monkeypatch.setattr(helper_check, "_failed_sources", lambda output: [("vlc", "VLC")])
     monkeypatch.setattr(
@@ -207,7 +217,7 @@ def test_a_question_from_the_solver_is_not_turned_into_a_failed_check(
     source and offers the terminal, which a "refresh failed" error would
     replace with zypper's own words."""
     monkeypatch.setattr(
-        helper_check, "_refresh", lambda: ("Repository 'VLC' is invalid.", False, "out")
+        helper_check, "_refresh", lambda env=None: ("Repository 'VLC' is invalid.", False, "out")
     )
     monkeypatch.setattr(helper_check, "_failed_sources", lambda output: [("vlc", "VLC")])
     monkeypatch.setattr(
@@ -224,7 +234,7 @@ def test_a_question_from_the_solver_is_not_turned_into_a_failed_check(
 
 
 def test_nothing_is_recorded_when_the_refresh_worked(monkeypatch, main_env):
-    monkeypatch.setattr(helper_check, "_refresh", lambda: (None, False, "all fine"))
+    monkeypatch.setattr(helper_check, "_refresh", lambda env=None: (None, False, "all fine"))
     monkeypatch.setattr(
         helper_check.sources, "check_zypper", lambda: sources.ZypperResult()
     )
@@ -288,7 +298,7 @@ def test_a_check_stands_down_while_our_own_upgrade_runs(monkeypatch, main_env):
         helper_check.packagekit, "holder_is_ours", lambda holder, paths, *a, **k: True
     )
     monkeypatch.setattr(
-        helper_check, "_refresh", lambda: pytest.fail("should not have refreshed")
+        helper_check, "_refresh", lambda env=None: pytest.fail("should not have refreshed")
     )
 
     assert helper_check.main() == 0
@@ -302,7 +312,7 @@ def test_a_check_runs_as_usual_for_anybody_elses_lock(monkeypatch, main_env):
     monkeypatch.setattr(
         helper_check.packagekit, "holder_is_ours", lambda holder, paths, *a, **k: False
     )
-    monkeypatch.setattr(helper_check, "_refresh", lambda: (None, False, ""))
+    monkeypatch.setattr(helper_check, "_refresh", lambda env=None: (None, False, ""))
     monkeypatch.setattr(
         helper_check.sources, "check_zypper", lambda: sources.ZypperResult()
     )
@@ -314,3 +324,95 @@ def test_a_check_runs_as_usual_for_anybody_elses_lock(monkeypatch, main_env):
 def test_the_upgrade_helper_path_covers_installed_and_checkout():
     assert helper_check._OUR_UPGRADE
     assert all(p.endswith("run-update") for p in helper_check._OUR_UPGRADE)
+
+
+# --- Skipping slow download servers -----------------------------------------
+
+
+def _ok(*_a, **_k):
+    return sources.ZypperResult()
+
+
+def test_the_scheduled_check_tests_speed_once_even_across_lock_retries(
+    monkeypatch, main_env
+):
+    """No argument is what the timer passes, so it always skips slow servers;
+    the test runs once, not once per attempt at the lock."""
+    attempts = iter([("locked", True, ""), (None, False, "")])
+    monkeypatch.setattr(helper_check, "_refresh", lambda env=None: next(attempts))
+    results = iter(
+        [sources.ZypperResult(error="locked", locked=True), sources.ZypperResult()]
+    )
+    monkeypatch.setattr(helper_check.sources, "check_zypper", lambda: next(results))
+    assert helper_check.main() == 0
+    assert main_env["speed_tests"]["n"] == 1
+
+
+def test_the_option_from_the_settings_tickbox_skips_the_test(monkeypatch, main_env):
+    monkeypatch.setattr(
+        helper_check.sys, "argv", ["check", helper_check.mirrorspeed.ALLOW_SLOW_MIRRORS]
+    )
+    envs = []
+    monkeypatch.setattr(helper_check, "_refresh", lambda env=None: envs.append(env) or (None, False, ""))
+    monkeypatch.setattr(helper_check.sources, "check_zypper", _ok)
+    assert helper_check.main() == 0
+    assert main_env["speed_tests"]["n"] == 0
+    assert envs == [{}]
+
+
+def test_the_option_is_only_accepted_alone(monkeypatch, main_env):
+    flag = helper_check.mirrorspeed.ALLOW_SLOW_MIRRORS
+    monkeypatch.setattr(helper_check.sys, "argv", ["check", flag, flag])
+    assert helper_check.main() == 2
+    assert "status" not in main_env["written"]
+
+
+def test_the_minimum_reaches_the_refresh(monkeypatch, main_env):
+    fast = helper_check.mirrorspeed.SpeedTest({"http://a/": 10_000_000})
+    monkeypatch.setattr(helper_check.mirrorspeed, "run_speed_test", lambda: fast)
+    monkeypatch.setattr(
+        helper_check.mirrorspeed, "zypp_config", lambda minimum: f"[main]\nmin = {minimum}\n"
+    )
+    seen = []
+
+    def fake_refresh(env=None):
+        path = env["ZYPP_CONF"]
+        with open(path) as f:
+            seen.append(f.read())
+        return None, False, ""
+
+    monkeypatch.setattr(helper_check, "_refresh", fake_refresh)
+    monkeypatch.setattr(helper_check.sources, "check_zypper", _ok)
+    assert helper_check.main() == 0
+    assert seen == [f"[main]\nmin = {helper_check.mirrorspeed.CEILING}\n"]
+
+
+def test_a_refresh_failed_by_the_minimum_is_tried_once_without_it(monkeypatch):
+    calls = []
+
+    def fake_refresh(env=None):
+        calls.append(env)
+        if env:
+            return "failed", False, 'Error: "Operation too slow. Less than 9 bytes/sec"'
+        return None, False, "all fine"
+
+    monkeypatch.setattr(helper_check, "_refresh", fake_refresh)
+    result = helper_check._refresh_skipping_slow({"ZYPP_CONF": "/x"})
+    assert calls == [{"ZYPP_CONF": "/x"}, {}]
+    assert result == (None, False, "all fine")
+
+
+@pytest.mark.parametrize(
+    "env, output",
+    [
+        ({"ZYPP_CONF": "/x"}, "Repository 'VLC' is invalid."),  # not about speed
+        ({}, "Operation too slow"),  # no minimum to blame
+    ],
+)
+def test_other_failed_refreshes_are_not_repeated(monkeypatch, env, output):
+    calls = []
+    monkeypatch.setattr(
+        helper_check, "_refresh", lambda e=None: calls.append(e) or ("failed", False, output)
+    )
+    helper_check._refresh_skipping_slow(env)
+    assert calls == [env]

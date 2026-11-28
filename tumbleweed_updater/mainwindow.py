@@ -903,7 +903,9 @@ class MainWindow(QMainWindow):
             self._settings.set_deferred_until(None)
         # Started before the UI is touched, so that _set_busy() sees the check
         # as running and greys the banner's button out with the rest.
-        self._privileged.run_check()
+        self._privileged.run_check(
+            allow_slow_mirrors=not self._settings.load().skip_slow_mirrors
+        )
         self._set_busy(True, "Checking for updates…")
         self.stateChanged.emit(TrayState.CHECKING, "Checking for updates…")
         self._flatpak.start()
@@ -1084,6 +1086,10 @@ class MainWindow(QMainWindow):
                     "Install without asking to confirm. If packages clash, the "
                     "update stops instead of asking."
                 )
+            if not prefs.skip_slow_mirrors:
+                notes.append(
+                    "Wait for slow download servers instead of moving on"
+                )
             if prefs.cleanup_after_update:
                 notes.append("Delete the downloaded package files afterwards")
         # The solver's question turns -y off for zypper only.
@@ -1116,6 +1122,7 @@ class MainWindow(QMainWindow):
         steps = self._runner.build_queue(
             do_zypper=do_zypper,
             dup_args=dup_args,
+            allow_slow_mirrors=not prefs.skip_slow_mirrors,
             cleanup=prefs.cleanup_after_update,
             do_flatpak_system=do_fp_sys,
             do_flatpak_user=do_fp_user,
