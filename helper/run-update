@@ -7,8 +7,10 @@ processes inherit this process's terminal, which is what keeps zypper
 interactive and coloured.
 
 Usage: run-update [--cleanup] [zypper dup options...]
-       run-update --flatpak [-y]
-    --cleanup   run "zypper clean" after a successful upgrade
+       run-update --flatpak [--cleanup] [-y]
+    --cleanup   run "zypper clean" after a successful upgrade; with
+                --flatpak, remove the system-wide Flatpak runtimes that no
+                installed app uses any more
     --flatpak   update the system-wide Flatpaks instead of running zypper;
                 only counts as the very first argument
 
@@ -246,19 +248,21 @@ def _split_own_options(args: list[str]) -> tuple[set[str], list[str]]:
 
 
 def _flatpak(args: list[str]) -> int:
-    """Update the system-wide Flatpaks as root.
+    """Update the system-wide Flatpaks as root, then tidy up if asked.
 
     Polkit pins the path of this script and never its arguments, so the only
-    options let through are the ones the GUI sends. No wait for zypp's lock:
-    Flatpak does not use it.
+    options let through are the ones the GUI sends, in the order it sends
+    them. No wait for zypp's lock: Flatpak does not use it.
     """
-    if args not in ([], ["-y"]):
+    if args not in ([], ["-y"], ["--cleanup"], ["--cleanup", "-y"]):
         sys.stderr.write(
             "run-update: refusing unrecognised flatpak option(s): "
             + " ".join(args)
             + "\n"
         )
         return 2
+    cleanup = args[:1] == ["--cleanup"]
+    yes = ["-y"] if args[-1:] == ["-y"] else []
 
     # pkexec clears the environment, and without this Flatpak warns about its
     # search path in words that read like an error.
@@ -268,9 +272,22 @@ def _flatpak(args: list[str]) -> int:
 
     # --system is explicit because, as root, plain "flatpak update" would also
     # update root's own per-user installation.
-    argv = ["flatpak", "update", "--system", *args]
+    argv = ["flatpak", "update", "--system", *yes]
     _heading(" ".join(argv))
-    return _run(argv)
+    rc = _run(argv)
+    if rc != 0 or not cleanup:
+        return rc
+
+    # Runtimes left behind once no installed app needs them. Flatpak keeps any
+    # runtime that was installed on purpose (it pins those) and anything an
+    # app still uses. With nothing to remove it says "Nothing unused to
+    # uninstall" and exits 0 (measured, Flatpak 1.18.6). Like zypper clean,
+    # this is tidying after a finished update, so its result does not decide
+    # whether the update worked.
+    argv = ["flatpak", "uninstall", "--system", "--unused", *yes]
+    _heading(f"Freeing up disk space ({' '.join(argv)})")
+    _run(argv)
+    return 0
 
 
 def main() -> int:

@@ -1404,9 +1404,22 @@ def test_flatpak_asks_nothing_when_zypper_asks_nothing(
 ):
     steps = _flatpak_only(window, monkeypatch, no_confirm)
 
-    assert [("-y" in s.argv) for s in steps] == [no_confirm, no_confirm]
+    # System update, own update, and (cleanup is on by default) the tidy-up.
+    assert [("-y" in s.argv) for s in steps] == [no_confirm] * 3
     note = "Flatpak apps update without asking to confirm"
     assert (note in window._terminal.buffer_text()) is no_confirm
+
+
+@pytest.mark.parametrize("cleanup", [True, False])
+def test_flatpak_tidying_follows_free_up_disk_space(window, monkeypatch, cleanup):
+    prefs = SettingsStore().load()
+    SettingsStore().save(replace(prefs, cleanup_after_update=cleanup))
+    steps = _flatpak_only(window, monkeypatch, no_confirm=False)
+
+    assert ("--cleanup" in steps[0].argv) is cleanup
+    assert any("--unused" in s.argv for s in steps) is cleanup
+    note = "Remove the shared Flatpak parts (runtimes)"
+    assert (note in window._terminal.buffer_text()) is cleanup
 
 
 # --------------------------------------------------------------------------- #

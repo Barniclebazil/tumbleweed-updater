@@ -1095,6 +1095,11 @@ class MainWindow(QMainWindow):
         # The solver's question turns -y off for zypper only.
         if (do_fp_sys or do_fp_user) and prefs.dup_non_interactive:
             notes.append("Flatpak apps update without asking to confirm")
+        if (do_fp_sys or do_fp_user) and prefs.cleanup_after_update:
+            notes.append(
+                "Remove the shared Flatpak parts (runtimes) that no app "
+                "uses any more"
+            )
         if notes:
             lines.append("")
             lines.append("Options in effect:")

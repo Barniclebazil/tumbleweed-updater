@@ -9,9 +9,12 @@ widget:
 2. ``pkexec run-update --flatpak``        - system Flatpaks, as root, so the
    password given for the system update covers it.
 3. ``flatpak --user update``               - per-user Flatpaks.
+4. ``flatpak --user uninstall --unused``   - only with "Free up disk space";
+   the system-wide runtimes are tidied inside step 2.
 
 If a step exits non-zero the queue stops and the failure is reported; the user
-can rerun. zypper's own snapshots (via ``snapper-zypp-plugin``) happen inside
+can rerun. A step marked ``best_effort`` is the exception: it is tidying after
+the real work, so its failure is noted in the terminal and nothing more. zypper's own snapshots (via ``snapper-zypp-plugin``) happen inside
 step 1 - we do not manage snapshots ourselves.
 """
 
@@ -42,6 +45,10 @@ class Step:
     # "--download only" among the options: nothing is installed, so the bar is
     # full once the last package has been downloaded.
     download_only: bool = False
+    # Tidying after the real work (removing unused Flatpak runtimes). A
+    # failure is noted in the terminal and the queue carries on, the way the
+    # helper treats zypper clean: the update itself has already worked.
+    best_effort: bool = False
 
 
 def _downloads_only(args: list[str]) -> bool:
@@ -122,6 +129,9 @@ class UpdateRunner(QObject):
                 )
             )
         if do_flatpak_system:
+            # The helper removes the system-wide unused runtimes itself, as
+            # root, so the one password covers that too. It takes --cleanup
+            # before -y and in no other order.
             steps.append(
                 Step(
                     "Updating Flatpak apps for all users",
@@ -129,6 +139,7 @@ class UpdateRunner(QObject):
                         "pkexec",
                         resolve_helper(HELPER_RUN_UPDATE),
                         "--flatpak",
+                        *(["--cleanup"] if cleanup else []),
                         *yes,
                     ],
                     "The Flatpak update for all users",
@@ -142,6 +153,15 @@ class UpdateRunner(QObject):
                     "The update of your Flatpak apps",
                 )
             )
+            if cleanup:
+                steps.append(
+                    Step(
+                        "Removing Flatpak runtimes your apps no longer use",
+                        ["flatpak", "--user", "uninstall", "--unused", *yes],
+                        "Removing unused Flatpak runtimes",
+                        best_effort=True,
+                    )
+                )
         return steps
 
     def start(self, steps: list[Step]) -> None:
@@ -249,6 +269,15 @@ class UpdateRunner(QObject):
         # zypper: 0 ok, 102 reboot needed, 103 restart needed - all successful.
         if code in (0, 102, 103):
             self._terminal.append_notice("\x1b[1;32m*** done ***\x1b[0m")
+            self._next()
+            return
+        # A cancel (code < 0) still stops the run: the queue was cleared when
+        # it was asked for, and the run must not report success.
+        if step.best_effort and code > 0:
+            self._terminal.append_notice(
+                f"\x1b[1;33m*** “{step.label}” did not work (exit {code}). "
+                "The updates themselves are installed. ***\x1b[0m"
+            )
             self._next()
             return
 

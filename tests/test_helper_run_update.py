@@ -47,7 +47,8 @@ def test_flatpak_passes_yes(monkeypatch, ran):
     assert ran == [["flatpak", "update", "--system", "-y"]]
 
 
-@pytest.mark.parametrize("extra", [["--foo"], ["-y", "extra"]])
+@pytest.mark.parametrize("extra", [["--foo"], ["-y", "extra"], ["-y", "--cleanup"],
+                                   ["--cleanup", "--cleanup"]])
 def test_flatpak_refuses_other_options(monkeypatch, ran, capsys, extra):
     assert _main(monkeypatch, "--flatpak", *extra) == 2
     assert ran == []
@@ -69,3 +70,31 @@ def test_flatpak_keeps_an_existing_data_dirs(monkeypatch, ran):
     helper_run_update.os.environ["XDG_DATA_DIRS"] = "/somewhere"
     _main(monkeypatch, "--flatpak")
     assert helper_run_update.os.environ["XDG_DATA_DIRS"] == "/somewhere"
+
+
+def test_flatpak_cleanup_removes_unused_runtimes_after_a_good_update(monkeypatch):
+    calls = []
+    monkeypatch.setattr(helper_run_update, "_run", lambda argv: calls.append(argv) or 0)
+    monkeypatch.setattr(helper_run_update.os, "environ", dict(helper_run_update.os.environ))
+    assert _main(monkeypatch, "--flatpak", "--cleanup", "-y") == 0
+    assert calls == [
+        ["flatpak", "update", "--system", "-y"],
+        ["flatpak", "uninstall", "--system", "--unused", "-y"],
+    ]
+
+
+def test_flatpak_cleanup_is_skipped_when_the_update_failed(monkeypatch, ran):
+    # `ran` answers 7 for every command: the update failed, so no tidying.
+    assert _main(monkeypatch, "--flatpak", "--cleanup") == 7
+    assert ran == [["flatpak", "update", "--system"]]
+
+
+def test_a_failed_flatpak_cleanup_does_not_fail_the_update(monkeypatch):
+    codes = iter([0, 1])
+    calls = []
+    monkeypatch.setattr(
+        helper_run_update, "_run", lambda argv: calls.append(argv) or next(codes)
+    )
+    monkeypatch.setattr(helper_run_update.os, "environ", dict(helper_run_update.os.environ))
+    assert _main(monkeypatch, "--flatpak", "--cleanup") == 0
+    assert calls[1] == ["flatpak", "uninstall", "--system", "--unused"]

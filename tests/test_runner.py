@@ -331,3 +331,48 @@ def test_allow_slow_mirrors_sits_between_the_helper_and_cleanup(app):
     assert argv[helper + 1 : helper + 4] == ["--allow-slow-mirrors", "--cleanup", "--x"]
     plain = runner.build_queue(do_zypper=True, dup_args=["--x"])[0].argv
     assert "--allow-slow-mirrors" not in plain
+
+
+@pytest.mark.parametrize("yes", [False, True])
+def test_cleanup_also_removes_unused_flatpak_runtimes(app, yes):
+    runner = UpdateRunner(TerminalWidget())
+    steps = runner.build_queue(
+        do_zypper=False,
+        cleanup=True,
+        do_flatpak_system=True,
+        do_flatpak_user=True,
+        flatpak_yes=yes,
+    )
+    extra = ["-y"] if yes else []
+    # The helper takes --cleanup before -y and in no other order.
+    assert steps[0].argv == [
+        "pkexec", resolve_helper(HELPER_RUN_UPDATE), "--flatpak", "--cleanup", *extra
+    ]
+    assert steps[1].argv == ["flatpak", "--user", "update", *extra]
+    assert steps[2].argv == ["flatpak", "--user", "uninstall", "--unused", *extra]
+    assert [s.best_effort for s in steps] == [False, False, True]
+
+
+def test_no_flatpak_tidying_without_cleanup_or_without_flatpak(app):
+    runner = UpdateRunner(TerminalWidget())
+    steps = runner.build_queue(do_zypper=False, do_flatpak_system=True, do_flatpak_user=True)
+    assert len(steps) == 2 and "--cleanup" not in steps[0].argv
+    steps = runner.build_queue(do_zypper=True, cleanup=True)
+    assert len(steps) == 1
+
+
+def test_a_failed_best_effort_step_does_not_fail_the_run(app):
+    term = TerminalWidget()
+    term.resize(600, 300)
+    runner = UpdateRunner(term)
+    results = []
+    runner.finished.connect(lambda ok, msg: results.append((ok, msg)))
+
+    runner.start([
+        Step("tidy", ["/bin/sh", "-c", "exit 1"], best_effort=True),
+        Step("after", ["/bin/sh", "-c", "echo STILL_RUNS"]),
+    ])
+    assert _wait(lambda: results != [])
+    assert results[0][0] is True
+    assert "STILL_RUNS" in term.buffer_text()
+    assert "did not work (exit 1)" in term.buffer_text()

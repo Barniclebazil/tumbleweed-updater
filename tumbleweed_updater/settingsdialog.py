@@ -221,8 +221,10 @@ class SettingsDialog(QDialog):
         self._cleanup.setChecked(self._prefs.cleanup_after_update)
         self._cleanup.setToolTip(
             "After a successful update, deletes the downloaded package files. "
-            "They are not needed once the packages are installed.\n\n"
-            "zypper command: zypper clean"
+            "They are not needed once the packages are installed. It also "
+            "removes the shared Flatpak parts (runtimes) that no installed "
+            "app uses any more.\n\n"
+            "Commands: zypper clean, flatpak uninstall --unused"
         )
         grid.addRow("", self._cleanup)
 

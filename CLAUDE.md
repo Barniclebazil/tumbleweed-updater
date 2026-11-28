@@ -571,11 +571,22 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
   then execs), so the password typed for the zypper step covers the Flatpak
   step. Not yet measured: a zypper step that outlasts polkit's keep period may
   ask once more. The helper takes `--flatpak` only as the very first argument
-  (`--cleanup --flatpak` is refused by `dupargs`), allows `-y` and nothing
-  else, passes `--system` explicitly because root's plain `flatpak update`
+  (`--cleanup --flatpak` is refused by `dupargs`), allows `--cleanup` then
+  `-y`, in that order, and nothing else, passes `--system` explicitly because root's plain `flatpak update`
   would also update root's own per-user installation, defaults `XDG_DATA_DIRS`
   because pkexec clears it and Flatpak warns otherwise, and does not wait for
   zypp's lock in this mode, since Flatpak does not use it.
+  **"Free up disk space after updating" covers Flatpak too** (idea from
+  OneUp): with `Prefs.cleanup_after_update` the system step gets
+  `--flatpak --cleanup` and the helper follows a successful update with
+  `flatpak uninstall --system --unused`, and `build_queue()` adds a last step,
+  `flatpak --user uninstall --unused`. Both are tidying, like `zypper clean`,
+  so neither decides whether the run worked: the helper returns 0 whatever
+  the uninstall says, and the user's step is `Step.best_effort`, whose failure
+  `_step_done()` notes in the terminal and passes over (a cancel still stops
+  the run). Flatpak keeps runtimes installed on purpose (it pins them), and
+  with nothing to remove prints "Nothing unused to uninstall" and exits 0
+  (measured, Flatpak 1.18.6).
 * The pre/post Btrfs snapshots around `zypper dup` itself are **not** taken
   here — `zypper dup` triggers `snapper-zypp-plugin` for those. `helper/check`
   only reports whether that plugin is installed; the window shows a warning
