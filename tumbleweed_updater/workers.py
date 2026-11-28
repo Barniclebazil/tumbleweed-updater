@@ -1,8 +1,9 @@
 """Background workers for things that would otherwise block the UI thread.
 
-The Flatpak and firmware queries and the wait for the package lock run here; the latter polls
-the lock file for up to twenty seconds. The zypper dry-run needs root and is done by
-the privileged ``check`` helper, which writes the status file the GUI watches.
+The Flatpak and firmware queries and the wait for the package lock run here;
+the latter polls the lock file for up to twenty seconds. The zypper dry-run
+needs root and is done by the privileged ``check`` helper, which writes the
+status file the GUI watches.
 """
 
 from __future__ import annotations

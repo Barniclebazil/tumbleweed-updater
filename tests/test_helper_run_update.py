@@ -126,3 +126,21 @@ def test_firmware_with_nothing_left_to_install_is_not_a_failure(monkeypatch, ran
 def test_firmware_later_in_the_arguments_is_not_firmware_mode(monkeypatch, ran):
     assert _main(monkeypatch, "--cleanup", "--firmware") == 2
     assert ran == []
+
+
+def test_firmware_without_fwupdmgr_says_so(monkeypatch, capsys):
+    def missing(argv):
+        raise FileNotFoundError(argv[0])
+
+    monkeypatch.setattr(helper_run_update, "_run", missing)
+    monkeypatch.setattr(helper_run_update.os, "environ", dict(helper_run_update.os.environ))
+    assert _main(monkeypatch, "--firmware") == 127
+    assert "fwupdmgr is not installed" in capsys.readouterr().err
+
+
+def test_a_failed_system_flatpak_tidy_up_says_so(monkeypatch, capsys):
+    codes = iter([0, 1])
+    monkeypatch.setattr(helper_run_update, "_run", lambda argv: next(codes))
+    monkeypatch.setattr(helper_run_update.os, "environ", dict(helper_run_update.os.environ))
+    assert _main(monkeypatch, "--flatpak", "--cleanup") == 0
+    assert "did not work" in capsys.readouterr().out

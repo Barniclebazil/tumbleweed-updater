@@ -391,3 +391,52 @@ def test_firmware_is_the_last_step_and_never_gets_yes(app):
     assert steps[-1].argv == ["pkexec", resolve_helper(HELPER_RUN_UPDATE), "--firmware"]
     assert not steps[-1].best_effort and not steps[-1].counts_packages
     assert not any("--firmware" in s.argv for s in steps[:-1])
+
+
+def test_stop_during_a_best_effort_step_is_still_a_stop(app):
+    """Whatever the tidy-up exits with on Ctrl-C, a Stop must not end in
+    "All updates completed"."""
+    term = TerminalWidget()
+    term.resize(600, 300)
+    runner = UpdateRunner(term)
+    results = []
+    runner.finished.connect(lambda ok, msg: results.append((ok, msg)))
+    runner.start([
+        Step("tidy", ["/bin/sh", "-c", "trap 'exit 1' INT; sleep 5"], best_effort=True),
+        Step("after", ["/bin/sh", "-c", "echo SHOULD_NOT_RUN"]),
+    ])
+    _wait(lambda: False, timeout=300)
+    assert runner.cancel()
+    assert _wait(lambda: results != [])
+    assert results[0][0] is False
+    assert "SHOULD_NOT_RUN" not in term.buffer_text()
+
+
+def test_the_firmware_step_cannot_be_stopped(app):
+    term = TerminalWidget()
+    term.resize(600, 300)
+    runner = UpdateRunner(term)
+    results = []
+    runner.finished.connect(lambda ok, msg: results.append((ok, msg)))
+    runner.start([Step("fw", ["/bin/sh", "-c", "sleep 0.5; echo FLASHED"],
+                       kind="firmware", can_stop=False)])
+    assert not runner.can_stop
+    assert runner.cancel() is False
+    assert _wait(lambda: results != [])
+    assert results[0][0] is True and "FLASHED" in term.buffer_text()
+    assert runner.succeeded == {"firmware"}
+
+
+def test_succeeded_names_the_steps_that_finished(app):
+    term = TerminalWidget()
+    term.resize(600, 300)
+    runner = UpdateRunner(term)
+    results = []
+    runner.finished.connect(lambda ok, msg: results.append((ok, msg)))
+    runner.start([
+        Step("sys", ["/bin/sh", "-c", "exit 102"], kind="zypper"),
+        Step("fw", ["/bin/sh", "-c", "exit 1"], kind="firmware"),
+    ])
+    assert _wait(lambda: results != [])
+    assert results[0][0] is False
+    assert runner.succeeded == {"zypper"}

@@ -289,7 +289,11 @@ def _flatpak(args: list[str]) -> int:
     # whether the update worked.
     argv = ["flatpak", "uninstall", "--system", "--unused", *yes]
     _heading(f"Freeing up disk space ({' '.join(argv)})")
-    _run(argv)
+    if _run(argv) != 0:
+        _heading(
+            "Removing the unused Flatpak runtimes did not work. "
+            "The updates themselves are installed."
+        )
     return 0
 
 

@@ -253,11 +253,26 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
   of fwupd's own `update-internal` (`auth_admin_keep`). The helper takes
   `--firmware` only first and alone and runs `FWUPDMGR_UPDATE`: **never
   `-y`**, whatever "Install without asking me to confirm" says, because `-y`
-  also answers yes to sending a hardware report to the LVFS;
-  `--no-reboot-check`, because the window's restart offer is used instead
-  (`_run_firmware_reboot`, from the list as it was when the run started);
+  also answers yes to sending a hardware report to the LVFS. That is about the
+  user's privacy, not a safeguard: a local caller riding a cached
+  `auth_admin_keep` controls stdin and can answer fwupdmgr's questions, so
+  the update action now also covers flashing what the LVFS offers, about the
+  same power `zypper dup` already gives (its polkit message says so).
+  `--no-reboot-check`, because the window's restart offer is used instead;
   exit 2 (nothing left to install) maps to 0. There is no snapshot of
-  firmware, and the run's intro says so.
+  firmware, and the run's intro says so. **Stop is greyed out for the
+  firmware step** (`Step.can_stop=False`, `UpdateRunner.can_stop`,
+  `MainWindow._on_step_started()`): Ctrl-C would kill fwupdmgr while the
+  daemon went on flashing, and the window would report a cancel.
+  **The restart offer goes by the steps that finished**, from
+  `UpdateRunner.succeeded` (`Step.kind`), not by the run as a whole, so a
+  firmware refusal on battery at the end keeps the offer a finished system
+  update earned. For firmware it uses `_run_firmware_reboot`, taken from the
+  list when the run started; `needs-shutdown` counts as `needs-reboot`.
+  Accepted: if fwupdmgr installed nothing (the user answered "n", or exit 2)
+  the offer still appears, and it is not yet measured whether `get-updates`
+  keeps listing a device whose new firmware waits for the restart. A failed
+  firmware check keeps the list an earlier one found.
 * **`terminal.py`** is a real terminal: `pty_session.py` runs the child on a PTY
   wired to a `QSocketNotifier`; `_Screen` subclasses `pyte.Screen` to keep a
   scrollback deque. `runner.py` drives a queue of steps (zypper dup → flatpak
@@ -622,8 +637,9 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
   `flatpak --user uninstall --unused`. Both are tidying, like `zypper clean`,
   so neither decides whether the run worked: the helper returns 0 whatever
   the uninstall says, and the user's step is `Step.best_effort`, whose failure
-  `_step_done()` notes in the terminal and passes over (a cancel still stops
-  the run). Flatpak keeps runtimes installed on purpose (it pins them), and
+  `_step_done()` notes in the terminal and passes over (a Stop still stops
+  the run, whatever exit code the step picks on Ctrl-C: the guard is
+  `_cancelling`, not the sign of the code). Flatpak keeps runtimes installed on purpose (it pins them), and
   with nothing to remove prints "Nothing unused to uninstall" and exits 0
   (measured, Flatpak 1.18.6).
 * The pre/post Btrfs snapshots around `zypper dup` itself are **not** taken

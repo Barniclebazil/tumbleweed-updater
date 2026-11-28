@@ -119,3 +119,10 @@ def test_a_hung_fwupdmgr_is_an_error_not_a_crash(monkeypatch):
 
     monkeypatch.setattr(sources.subprocess, "run", run)
     assert check_firmware().error == "fwupdmgr timed out"
+
+
+def test_needs_shutdown_counts_as_needing_a_restart():
+    data = {"Devices": [{"Name": "BIOS", "Version": "1", "Flags": ["needs-shutdown"],
+                         "Releases": [{"Version": "2"}]}]}
+    (u,) = parse_fwupd_updates(json.dumps(data))
+    assert u.needs_reboot

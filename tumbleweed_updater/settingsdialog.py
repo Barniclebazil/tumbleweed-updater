@@ -147,10 +147,10 @@ class SettingsDialog(QDialog):
         self._firmware.setChecked(self._prefs.include_firmware)
         self._firmware.setToolTip(
             "Firmware (the built-in software for your computer's hardware), "
-            "such as the software inside an SSD, a graphics card or the "
-            "BIOS. Some firmware updates take effect only after the computer "
-            "restarts, and there is no snapshot to go back to, so the update "
-            "always asks before it installs one.\n\n"
+            "such as the software inside an SSD or a graphics card. Some "
+            "firmware updates take effect only after the computer restarts. "
+            "There is no snapshot to go back to, so the update always asks "
+            "you before it installs firmware.\n\n"
             "Commands: fwupdmgr get-updates, fwupdmgr update"
         )
         form.addRow("", self._firmware)
@@ -207,7 +207,7 @@ class SettingsDialog(QDialog):
         self._non_interactive.setToolTip(
             "Installs updates without stopping to ask whether to go ahead, and "
             "accepts licence agreements automatically. Flatpak apps are "
-            "updated without asking too.\n\n"
+            "updated without asking too. Firmware updates still ask.\n\n"
             "If packages in the update clash with each other, the update stops "
             "and nothing is installed. If the last check for updates found a "
             "clash, this setting is overridden for that update and you are "

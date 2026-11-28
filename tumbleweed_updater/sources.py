@@ -146,9 +146,9 @@ class FirmwareUpdate:
     version: str = ""
     vendor: str = ""
     summary: str = ""
-    # fwupd's device flags. "needs-reboot": the new firmware takes effect
-    # only after a restart (graphics cards, the BIOS). "require-ac": fwupd
-    # refuses to install it on battery.
+    # fwupd's device flags. "needs-reboot" or "needs-shutdown": the new
+    # firmware takes effect only after a restart (graphics cards, the BIOS).
+    # "require-ac": fwupd refuses to install it on battery.
     needs_reboot: bool = False
     needs_power: bool = False
 
@@ -435,14 +435,14 @@ def parse_fwupd_updates(text: str) -> list[FirmwareUpdate]:
                 version=str(releases[0].get("Version") or ""),
                 vendor=str(dev.get("Vendor") or ""),
                 summary=str(releases[0].get("Summary") or ""),
-                needs_reboot="needs-reboot" in flags,
+                needs_reboot="needs-reboot" in flags or "needs-shutdown" in flags,
                 needs_power="require-ac" in flags,
             )
         )
     return updates
 
 
-def check_firmware(timeout: int = 120) -> FirmwareResult:
+def check_firmware(timeout: int = 60) -> FirmwareResult:
     """Ask fwupd which devices have newer firmware. Never raises.
 
     First `fwupdmgr refresh`, because nothing else keeps the list of available

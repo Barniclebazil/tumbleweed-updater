@@ -1419,7 +1419,7 @@ def _flatpak_only(win, monkeypatch, no_confirm):
 
 @pytest.mark.parametrize("no_confirm", [True, False])
 def test_flatpak_asks_nothing_when_zypper_asks_nothing(
-    window, monkeypatch, no_confirm
+    window, monkeypatch, no_confirm, prefs_restored
 ):
     steps = _flatpak_only(window, monkeypatch, no_confirm)
 
@@ -1640,6 +1640,8 @@ def test_firmware_alone_runs_one_firmware_step(window, monkeypatch):
     text = window._terminal.buffer_text()
     assert "Firmware update. It asks before it installs anything" in text
     assert "Keep the computer plugged in" in text
+    # A warning of its own, not one of the options in effect.
+    assert text.index("Keep the computer plugged in") > text.find("Options in effect")
 
 
 def test_unticking_firmware_leaves_it_out_of_the_run(window, monkeypatch):
@@ -1661,5 +1663,49 @@ def test_firmware_that_needs_a_restart_gets_the_restart_offer(
     _run_steps(window, monkeypatch)
     offered = []
     monkeypatch.setattr(window, "_handle_reboot_needed", lambda: offered.append(True))
+    window._runner.succeeded = {"firmware"}
     window._on_run_finished(True, "All updates completed.")
     assert bool(offered) is needs_reboot
+
+
+def test_a_firmware_refusal_keeps_the_restart_a_system_update_earned(
+    window, monkeypatch
+):
+    window.apply_zypper_status(UpdateStatus(zypper=ZypperResult(
+        packages=[Package("kernel-default", Action.UPGRADE, "6.19", "6.18", "x86_64")],
+        need_reboot=True,
+    )))
+    _with_firmware(window, _gpu(needs_power=True))
+    _run_steps(window, monkeypatch)
+    offered = []
+    monkeypatch.setattr(window, "_handle_reboot_needed", lambda: offered.append(True))
+    window._runner.succeeded = {"zypper"}
+    window._on_run_finished(False, "The firmware update did not finish.")
+    assert offered == [True]
+
+
+def test_firmware_that_failed_to_install_offers_no_restart(window, monkeypatch):
+    _with_firmware(window, _gpu(needs_reboot=True))
+    _run_steps(window, monkeypatch)
+    offered = []
+    monkeypatch.setattr(window, "_handle_reboot_needed", lambda: offered.append(True))
+    window._runner.succeeded = set()
+    window._on_run_finished(False, "The firmware update did not finish.")
+    assert offered == []
+
+
+def test_stop_is_greyed_out_while_firmware_installs(window, monkeypatch):
+    window._set_running(True)
+    monkeypatch.setattr(type(window._runner), "can_stop", property(lambda self: False))
+    window._on_step_started("Updating firmware")
+    assert not window._btn_cancel.isEnabled()
+    assert "cannot be stopped" in window._btn_cancel.toolTip()
+    window._set_running(False)
+    window._set_running(True)
+    assert window._btn_cancel.isEnabled()
+
+
+def test_a_failed_firmware_check_keeps_the_list_it_had(window):
+    _with_firmware(window, _gpu())
+    window._on_firmware_result(FirmwareResult(error="daemon busy"))
+    assert window._status.firmware.count == 1

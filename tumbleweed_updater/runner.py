@@ -15,9 +15,13 @@ widget:
    last, so that a refusal (on battery, say) holds up none of the software.
 
 If a step exits non-zero the queue stops and the failure is reported; the user
-can rerun. A step marked ``best_effort`` is the exception: it is tidying after
-the real work, so its failure is noted in the terminal and nothing more. zypper's own snapshots (via ``snapper-zypp-plugin``) happen inside
+can rerun. zypper's own snapshots (via ``snapper-zypp-plugin``) happen inside
 step 1 - we do not manage snapshots ourselves.
+
+A step marked ``best_effort`` is the exception to stopping on a failure: it is
+tidying after the real work, so its failure is noted in the terminal and
+nothing more. A step marked ``can_stop=False`` (firmware) greys out Stop while
+it runs.
 """
 
 from __future__ import annotations
@@ -51,6 +55,14 @@ class Step:
     # failure is noted in the terminal and the queue carries on, the way the
     # helper treats zypper clean: the update itself has already worked.
     best_effort: bool = False
+    # Which step this is, so the window can tell afterwards which of them
+    # finished (UpdateRunner.succeeded): "zypper", "flatpak-system",
+    # "flatpak-user", "flatpak-tidy" or "firmware".
+    kind: str = ""
+    # False for firmware: stopping a firmware install part way can leave the
+    # device unusable, and Ctrl-C would only kill fwupdmgr while the fwupd
+    # daemon carried on flashing, with the window reporting a cancel.
+    can_stop: bool = True
 
 
 def _downloads_only(args: list[str]) -> bool:
@@ -78,6 +90,10 @@ class UpdateRunner(QObject):
         self._session: PtySession | None = None
         self._running = False
         self._failed_label: str | None = None
+        # The kinds of the steps that finished, for the window's restart offer:
+        # a firmware refusal at the end must not lose the offer a finished
+        # system update earned.
+        self.succeeded: set[str] = set()
         self._step: Step | None = None
         self._step_no = 0
         self._steps = 0
@@ -98,6 +114,11 @@ class UpdateRunner(QObject):
     @property
     def is_running(self) -> bool:
         return self._running
+
+    @property
+    def can_stop(self) -> bool:
+        """Whether Stop may be offered for the step running now."""
+        return self._step is None or self._step.can_stop
 
     def build_queue(
         self,
@@ -129,6 +150,7 @@ class UpdateRunner(QObject):
                     "The system update",
                     counts_packages=True,
                     download_only=_downloads_only(dup_args or []),
+                    kind="zypper",
                 )
             )
         if do_flatpak_system:
@@ -146,6 +168,7 @@ class UpdateRunner(QObject):
                         *yes,
                     ],
                     "The Flatpak update for all users",
+                    kind="flatpak-system",
                 )
             )
         if do_flatpak_user:
@@ -154,6 +177,7 @@ class UpdateRunner(QObject):
                     "Updating your Flatpak apps",
                     ["flatpak", "--user", "update", *yes],
                     "The update of your Flatpak apps",
+                    kind="flatpak-user",
                 )
             )
             if cleanup:
@@ -163,6 +187,7 @@ class UpdateRunner(QObject):
                         ["flatpak", "--user", "uninstall", "--unused", *yes],
                         "Removing unused Flatpak runtimes",
                         best_effort=True,
+                        kind="flatpak-tidy",
                     )
                 )
         if do_firmware:
@@ -172,6 +197,8 @@ class UpdateRunner(QObject):
                     "Updating firmware",
                     ["pkexec", resolve_helper(HELPER_RUN_UPDATE), "--firmware"],
                     "The firmware update",
+                    kind="firmware",
+                    can_stop=False,
                 )
             )
         return steps
@@ -182,6 +209,7 @@ class UpdateRunner(QObject):
         self._queue = list(steps)
         self._running = True
         self._failed_label = None
+        self.succeeded = set()
         self._step_no = 0
         self._steps = len(steps)
         self._cancelling = False
@@ -198,6 +226,8 @@ class UpdateRunner(QObject):
         for the per-user Flatpak step, which runs as us.
         """
         if self._session is None or not self._session.is_running:
+            return False
+        if not self.can_stop:
             return False
         self._queue.clear()  # stop at the current step, whatever it answers
         asked = self._session.interrupt() or self._session.terminate()
@@ -280,12 +310,14 @@ class UpdateRunner(QObject):
 
         # zypper: 0 ok, 102 reboot needed, 103 restart needed - all successful.
         if code in (0, 102, 103):
+            self.succeeded.add(step.kind)
             self._terminal.append_notice("\x1b[1;32m*** done ***\x1b[0m")
             self._next()
             return
-        # A cancel (code < 0) still stops the run: the queue was cleared when
-        # it was asked for, and the run must not report success.
-        if step.best_effort and code > 0:
+        # A Stop still stops the run, whatever exit code the step chose on
+        # Ctrl-C: the queue was cleared when it was asked for, and the run must
+        # not report success.
+        if step.best_effort and code > 0 and not self._cancelling:
             self._terminal.append_notice(
                 f"\x1b[1;33m*** “{step.label}” did not work (exit {code}). "
                 "The updates themselves are installed. ***\x1b[0m"

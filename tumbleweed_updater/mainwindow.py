@@ -541,6 +541,7 @@ class MainWindow(QMainWindow):
         # so the step names no longer go to the status bar as well.
         self._runner.progressChanged.connect(self._on_run_progress)
         self._runner.finished.connect(self._on_run_finished)
+        self._runner.stepStarted.connect(self._on_step_started)
         self._terminal.clearRequested.connect(self._reset_log_view)
 
         self._privileged.checkFinished.connect(self._on_check_finished)
@@ -995,6 +996,10 @@ class MainWindow(QMainWindow):
         # A failed firmware check is not shown as a problem: the computer's
         # software was still checked, and fwupd's own words would be the only
         # thing to say. It leaves the firmware group empty until next time.
+        # Nor does it throw away a list an earlier check found: fwupd being
+        # busy for a moment says nothing about whether the updates are there.
+        if result.error and not result.updates and self._status.firmware.updates:
+            return
         self._status.firmware = result
         self._render()
 
@@ -1139,15 +1144,16 @@ class MainWindow(QMainWindow):
                 "Remove the shared Flatpak parts (runtimes) that no app "
                 "uses any more"
             )
-        if do_fw and any(u.needs_power for u in self._status.firmware.updates):
-            notes.append(
-                "Keep the computer plugged in: a firmware update will not "
-                "install on battery"
-            )
         if notes:
             lines.append("")
             lines.append("Options in effect:")
             lines += [f"  {i}. {n}" for i, n in enumerate(notes, 1)]
+        if do_fw and any(u.needs_power for u in self._status.firmware.updates):
+            lines.append("")
+            lines.append(
+                "Keep the computer plugged in. Some of the firmware will not "
+                "install while it runs on battery."
+            )
         if do_zypper:
             # Spell the command out: the free-text options field is stored in
             # the user's config, so this is the only place the exact argument
@@ -1198,6 +1204,18 @@ class MainWindow(QMainWindow):
         if maximum:
             self._run_bar.setValue(value)
 
+    def _on_step_started(self, _label: str) -> None:
+        # Firmware cannot be stopped part way without risking the device, and
+        # Ctrl-C would only stop fwupdmgr while the flashing carried on.
+        can_stop = self._runner.can_stop
+        self._btn_cancel.setEnabled(can_stop)
+        self._btn_cancel.setToolTip(
+            ""
+            if can_stop
+            else "A firmware update cannot be stopped part way through. It "
+            "usually takes a minute or two."
+        )
+
     def _runner_cancel(self) -> None:
         # Stop update sends Ctrl-C to the step that is running now and drops the
         # rest (UpdateRunner.cancel). The progress row then says it is stopping.
@@ -1207,7 +1225,13 @@ class MainWindow(QMainWindow):
     def _on_run_finished(self, ok: bool, message: str) -> None:
         self._set_running(False)
         self._statusbar(message)
-        if ok and (self._status.zypper.need_reboot or self._run_firmware_reboot):
+        # By the steps that finished, not by the run as a whole: firmware runs
+        # last and may refuse (on battery), which must not lose the offer a
+        # finished system update earned.
+        done = self._runner.succeeded
+        if ("zypper" in done and self._status.zypper.need_reboot) or (
+            "firmware" in done and self._run_firmware_reboot
+        ):
             self._handle_reboot_needed()
         self._run_firmware_reboot = False
         # Kept until the next run or until the log is cleared, not merely
@@ -1502,6 +1526,9 @@ class MainWindow(QMainWindow):
         self._splitter.widget(0).setVisible(not running)
         self._btn_update.setVisible(not running)
         self._btn_cancel.setVisible(running)
+        # Each run starts stoppable; _on_step_started() greys it for firmware.
+        self._btn_cancel.setEnabled(True)
+        self._btn_cancel.setToolTip("")
         self._btn_check.setEnabled(not running)
         self._chk_system.setEnabled(not running and self._system_update_possible())
         self._chk_flatpak.setEnabled(
