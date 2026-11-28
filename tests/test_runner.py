@@ -331,3 +331,112 @@ def test_allow_slow_mirrors_sits_between_the_helper_and_cleanup(app):
     assert argv[helper + 1 : helper + 4] == ["--allow-slow-mirrors", "--cleanup", "--x"]
     plain = runner.build_queue(do_zypper=True, dup_args=["--x"])[0].argv
     assert "--allow-slow-mirrors" not in plain
+
+
+@pytest.mark.parametrize("yes", [False, True])
+def test_cleanup_also_removes_unused_flatpak_runtimes(app, yes):
+    runner = UpdateRunner(TerminalWidget())
+    steps = runner.build_queue(
+        do_zypper=False,
+        cleanup=True,
+        do_flatpak_system=True,
+        do_flatpak_user=True,
+        flatpak_yes=yes,
+    )
+    extra = ["-y"] if yes else []
+    # The helper takes --cleanup before -y and in no other order.
+    assert steps[0].argv == [
+        "pkexec", resolve_helper(HELPER_RUN_UPDATE), "--flatpak", "--cleanup", *extra
+    ]
+    assert steps[1].argv == ["flatpak", "--user", "update", *extra]
+    assert steps[2].argv == ["flatpak", "--user", "uninstall", "--unused", *extra]
+    assert [s.best_effort for s in steps] == [False, False, True]
+
+
+def test_no_flatpak_tidying_without_cleanup_or_without_flatpak(app):
+    runner = UpdateRunner(TerminalWidget())
+    steps = runner.build_queue(do_zypper=False, do_flatpak_system=True, do_flatpak_user=True)
+    assert len(steps) == 2 and "--cleanup" not in steps[0].argv
+    steps = runner.build_queue(do_zypper=True, cleanup=True)
+    assert len(steps) == 1
+
+
+def test_a_failed_best_effort_step_does_not_fail_the_run(app):
+    term = TerminalWidget()
+    term.resize(600, 300)
+    runner = UpdateRunner(term)
+    results = []
+    runner.finished.connect(lambda ok, msg: results.append((ok, msg)))
+
+    runner.start([
+        Step("tidy", ["/bin/sh", "-c", "exit 1"], best_effort=True),
+        Step("after", ["/bin/sh", "-c", "echo STILL_RUNS"]),
+    ])
+    assert _wait(lambda: results != [])
+    assert results[0][0] is True
+    assert "STILL_RUNS" in term.buffer_text()
+    assert "did not work (exit 1)" in term.buffer_text()
+
+
+def test_firmware_is_the_last_step_and_never_gets_yes(app):
+    runner = UpdateRunner(TerminalWidget())
+    steps = runner.build_queue(
+        do_zypper=True,
+        do_flatpak_system=True,
+        do_flatpak_user=True,
+        cleanup=True,
+        flatpak_yes=True,
+        do_firmware=True,
+    )
+    assert steps[-1].argv == ["pkexec", resolve_helper(HELPER_RUN_UPDATE), "--firmware"]
+    assert not steps[-1].best_effort and not steps[-1].counts_packages
+    assert not any("--firmware" in s.argv for s in steps[:-1])
+
+
+def test_stop_during_a_best_effort_step_is_still_a_stop(app):
+    """Whatever the tidy-up exits with on Ctrl-C, a Stop must not end in
+    "All updates completed"."""
+    term = TerminalWidget()
+    term.resize(600, 300)
+    runner = UpdateRunner(term)
+    results = []
+    runner.finished.connect(lambda ok, msg: results.append((ok, msg)))
+    runner.start([
+        Step("tidy", ["/bin/sh", "-c", "trap 'exit 1' INT; sleep 5"], best_effort=True),
+        Step("after", ["/bin/sh", "-c", "echo SHOULD_NOT_RUN"]),
+    ])
+    _wait(lambda: False, timeout=300)
+    assert runner.cancel()
+    assert _wait(lambda: results != [])
+    assert results[0][0] is False
+    assert "SHOULD_NOT_RUN" not in term.buffer_text()
+
+
+def test_the_firmware_step_cannot_be_stopped(app):
+    term = TerminalWidget()
+    term.resize(600, 300)
+    runner = UpdateRunner(term)
+    results = []
+    runner.finished.connect(lambda ok, msg: results.append((ok, msg)))
+    runner.start([Step("fw", ["/bin/sh", "-c", "sleep 0.5; echo FLASHED"],
+                       kind="firmware", can_stop=False)])
+    assert not runner.can_stop
+    assert runner.cancel() is False
+    assert _wait(lambda: results != [])
+    assert results[0][0] is True and "FLASHED" in term.buffer_text()
+    assert runner.succeeded == {"firmware"}
+
+
+def test_succeeded_names_the_steps_that_finished(app):
+    term = TerminalWidget()
+    term.resize(600, 300)
+    runner = UpdateRunner(term)
+    results = []
+    runner.finished.connect(lambda ok, msg: results.append((ok, msg)))
+    runner.start([
+        Step("sys", ["/bin/sh", "-c", "exit 102"], kind="zypper"),
+        Step("fw", ["/bin/sh", "-c", "exit 1"], kind="firmware"),
+    ])
+    assert _wait(lambda: results != [])
+    assert results[0][0] is False
+    assert runner.succeeded == {"zypper"}

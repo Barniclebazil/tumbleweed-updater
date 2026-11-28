@@ -35,6 +35,8 @@ from tumbleweed_updater.settings import (
 from tumbleweed_updater.sources import (
     NEEDS_A_DECISION,
     Action,
+    FirmwareResult,
+    FirmwareUpdate,
     Package,
     UpdateStatus,
     ZypperResult,
@@ -97,9 +99,26 @@ def window(app, isolated_config_home, monkeypatch):
     monkeypatch.setattr(
         "tumbleweed_updater.workers.FlatpakChecker.start", lambda self: None
     )
+    # ...and to fwupdmgr. Counted, so a test can see whether one was started.
+    started = []
+    monkeypatch.setattr(
+        "tumbleweed_updater.workers.FirmwareChecker.start",
+        lambda self: started.append(True),
+    )
     win = MainWindow(SettingsStore(), _StubPrivileged())
+    win.firmware_checks_started = started
     yield win
     win.close()
+
+
+@pytest.fixture
+def prefs_restored(isolated_config_home):
+    """Put the preferences back afterwards. Qt caches the config file for the
+    whole process (see isolated_config_home), so a preference a test saves is
+    otherwise still there for every test after it."""
+    before = SettingsStore().load()
+    yield
+    SettingsStore().save(before)
 
 
 def _pump_until(predicate, timeout_ms=5000):
@@ -1400,13 +1419,28 @@ def _flatpak_only(win, monkeypatch, no_confirm):
 
 @pytest.mark.parametrize("no_confirm", [True, False])
 def test_flatpak_asks_nothing_when_zypper_asks_nothing(
-    window, monkeypatch, no_confirm
+    window, monkeypatch, no_confirm, prefs_restored
 ):
     steps = _flatpak_only(window, monkeypatch, no_confirm)
 
-    assert [("-y" in s.argv) for s in steps] == [no_confirm, no_confirm]
+    # System update, own update, and (cleanup is on by default) the tidy-up.
+    assert [("-y" in s.argv) for s in steps] == [no_confirm] * 3
     note = "Flatpak apps update without asking to confirm"
     assert (note in window._terminal.buffer_text()) is no_confirm
+
+
+@pytest.mark.parametrize("cleanup", [True, False])
+def test_flatpak_tidying_follows_free_up_disk_space(
+    window, monkeypatch, cleanup, prefs_restored
+):
+    prefs = SettingsStore().load()
+    SettingsStore().save(replace(prefs, cleanup_after_update=cleanup))
+    steps = _flatpak_only(window, monkeypatch, no_confirm=False)
+
+    assert ("--cleanup" in steps[0].argv) is cleanup
+    assert any("--unused" in s.argv for s in steps) is cleanup
+    note = "Remove the shared Flatpak parts (runtimes)"
+    assert (note in window._terminal.buffer_text()) is cleanup
 
 
 # --------------------------------------------------------------------------- #
@@ -1527,3 +1561,211 @@ def test_the_slow_server_preference_reaches_the_check_and_the_update(
     assert ("--allow-slow-mirrors" in argv) is (not skip)
     note = "Wait for slow download servers instead of moving on"
     assert (note in window._terminal.buffer_text()) is (not skip)
+
+
+# --------------------------------------------------------------------------- #
+# Firmware: a third group, counted like the others, last in the run
+
+
+def _gpu(**kw):
+    return FirmwareUpdate(
+        "Radeon RX 9070 XT", installed="100", version="101", vendor="AMD", **kw
+    )
+
+
+def _with_firmware(win, *updates):
+    win._on_firmware_result(FirmwareResult(updates=list(updates)))
+
+
+def _top_rows(win):
+    return [win._tree.topLevelItem(i) for i in range(win._tree.topLevelItemCount())]
+
+
+def test_firmware_is_its_own_group_explained_in_its_name(window):
+    _with_firmware(window, _gpu(needs_reboot=True))
+    (group,) = _top_rows(window)
+    assert group.text(0) == (
+        "Firmware (the built-in software for your computer's hardware)"
+    )
+    row = group.child(0)
+    assert [row.text(i) for i in range(3)] == ["Radeon RX 9070 XT", "100", "101"]
+    assert "restarts" in row.toolTip(0)
+    assert window._chk_firmware.isChecked() and window._chk_firmware.isEnabled()
+
+
+def test_firmware_counts_in_the_headline_and_the_tray(window):
+    window.apply_zypper_status(UpdateStatus(zypper=ZypperResult(packages=[
+        Package("firefox", Action.UPGRADE, "146.0", "145.0", "x86_64"),
+    ])))
+    _with_firmware(window, _gpu())
+    assert window._headline.text() == "2 updates available"
+    assert window._tray_state() == (TrayState.UPDATES, "2 updates available")
+
+
+def test_firmware_switched_off_is_neither_shown_nor_counted_nor_checked(
+    window, prefs_restored
+):
+    SettingsStore().save(replace(SettingsStore().load(), include_firmware=False))
+    _with_firmware(window, _gpu())
+    assert _top_rows(window) == []
+    assert window._tray_state()[0] is TrayState.IDLE
+    window._on_check_clicked()
+    assert window.firmware_checks_started == []
+
+
+def test_a_check_looks_for_firmware_too(window):
+    window._on_check_clicked()
+    assert window.firmware_checks_started == [True]
+
+
+def test_a_failed_firmware_check_is_not_a_problem_to_show(window):
+    window._on_firmware_result(FirmwareResult(error="Failed to connect to daemon"))
+    assert window._tray_state()[0] is TrayState.IDLE
+    assert not window._banner.isVisibleTo(window)
+
+
+def _run_steps(win, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(
+        type(win._runner), "start", lambda self, steps: seen.setdefault("s", steps)
+    )
+    win._on_update_clicked()
+    return seen.get("s")
+
+
+def test_firmware_alone_runs_one_firmware_step(window, monkeypatch):
+    _with_firmware(window, _gpu(needs_power=True))
+    steps = _run_steps(window, monkeypatch)
+    assert [s.argv[-1] for s in steps] == ["--firmware"]
+    text = window._terminal.buffer_text()
+    assert "Firmware update. It asks before it installs anything" in text
+    assert "Keep the computer plugged in" in text
+    # A warning of its own, not one of the options in effect.
+    assert text.index("Keep the computer plugged in") > text.find("Options in effect")
+
+
+def test_unticking_firmware_leaves_it_out_of_the_run(window, monkeypatch):
+    window.apply_zypper_status(UpdateStatus(zypper=ZypperResult(packages=[
+        Package("firefox", Action.UPGRADE, "146.0", "145.0", "x86_64"),
+    ])))
+    _with_firmware(window, _gpu())
+    window._chk_firmware.setChecked(False)
+    steps = _run_steps(window, monkeypatch)
+    assert not any("--firmware" in s.argv for s in steps)
+    assert "Keep the computer plugged in" not in window._terminal.buffer_text()
+
+
+@pytest.mark.parametrize("needs_reboot", [True, False])
+def test_firmware_that_needs_a_restart_gets_the_restart_offer(
+    window, monkeypatch, needs_reboot
+):
+    _with_firmware(window, _gpu(needs_reboot=needs_reboot))
+    _run_steps(window, monkeypatch)
+    offered = []
+    monkeypatch.setattr(window, "_handle_reboot_needed", lambda: offered.append(True))
+    window._runner.succeeded = {"firmware"}
+    window._on_run_finished(True, "All updates completed.")
+    assert bool(offered) is needs_reboot
+
+
+def test_a_firmware_refusal_keeps_the_restart_a_system_update_earned(
+    window, monkeypatch
+):
+    window.apply_zypper_status(UpdateStatus(zypper=ZypperResult(
+        packages=[Package("kernel-default", Action.UPGRADE, "6.19", "6.18", "x86_64")],
+        need_reboot=True,
+    )))
+    _with_firmware(window, _gpu(needs_power=True))
+    _run_steps(window, monkeypatch)
+    offered = []
+    monkeypatch.setattr(window, "_handle_reboot_needed", lambda: offered.append(True))
+    window._runner.succeeded = {"zypper"}
+    window._on_run_finished(False, "The firmware update did not finish.")
+    assert offered == [True]
+
+
+def test_firmware_that_failed_to_install_offers_no_restart(window, monkeypatch):
+    _with_firmware(window, _gpu(needs_reboot=True))
+    _run_steps(window, monkeypatch)
+    offered = []
+    monkeypatch.setattr(window, "_handle_reboot_needed", lambda: offered.append(True))
+    window._runner.succeeded = set()
+    window._on_run_finished(False, "The firmware update did not finish.")
+    assert offered == []
+
+
+def test_stop_is_greyed_out_while_firmware_installs(window, monkeypatch):
+    window._set_running(True)
+    monkeypatch.setattr(type(window._runner), "can_stop", property(lambda self: False))
+    window._on_step_started("Updating firmware")
+    assert not window._btn_cancel.isEnabled()
+    assert "cannot be stopped" in window._btn_cancel.toolTip()
+    window._set_running(False)
+    window._set_running(True)
+    assert window._btn_cancel.isEnabled()
+
+
+def test_a_failed_firmware_check_keeps_the_list_it_had(window):
+    _with_firmware(window, _gpu())
+    window._on_firmware_result(FirmwareResult(error="daemon busy"))
+    assert window._status.firmware.count == 1
+
+
+# --------------------------------------------------------------------------- #
+# One count per check, once every part is back, for the desktop notification
+
+
+def _counts(win):
+    seen = []
+    win.updatesCounted.connect(seen.append)
+    return seen
+
+
+def test_no_count_until_flatpak_and_firmware_are_both_back(window):
+    seen = _counts(window)
+    window.apply_zypper_status(UpdateStatus(zypper=ZypperResult(packages=[
+        Package("firefox", Action.UPGRADE, "146.0", "145.0", "x86_64"),
+    ])))
+    window._on_flatpak_result(window._status.flatpak)
+    assert seen == []  # firmware is on by default and has not answered
+    _with_firmware(window, _gpu())
+    assert seen == [2]
+
+
+def test_with_firmware_off_the_count_comes_after_flatpak(window, prefs_restored):
+    SettingsStore().save(replace(SettingsStore().load(), include_firmware=False))
+    seen = _counts(window)
+    window._on_flatpak_result(window._status.flatpak)
+    assert seen == [0]
+
+
+def test_no_count_while_a_part_is_still_running(window, monkeypatch):
+    seen = _counts(window)
+    window._on_flatpak_result(window._status.flatpak)
+    monkeypatch.setattr(type(window._firmware), "is_running", property(lambda self: True))
+    window._on_firmware_result(FirmwareResult())
+    assert seen == []
+
+
+def test_a_status_file_from_the_timer_re_checks_flatpak_and_firmware(window, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr("tumbleweed_updater.mainwindow.time.monotonic", lambda: clock[0])
+    window.refresh_extras()
+    assert window.firmware_checks_started == [True]
+    # The file a check this window started arrives a minute later: no second run.
+    clock[0] += 60
+    window.refresh_extras()
+    assert window.firmware_checks_started == [True]
+    # The timer's check, hours on, does start them again.
+    clock[0] += 3 * 3600
+    window.refresh_extras()
+    assert window.firmware_checks_started == [True, True]
+
+
+def test_no_re_check_during_an_update_run(window, monkeypatch):
+    # Undone inside the test: closing a window with a run in progress asks
+    # first, and nobody would answer.
+    with monkeypatch.context() as m:
+        m.setattr(type(window._runner), "is_running", property(lambda self: True))
+        window.refresh_extras()
+    assert window.firmware_checks_started == []

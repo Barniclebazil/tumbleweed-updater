@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from functools import partial
@@ -48,7 +49,7 @@ from .statusfile import read as read_status
 from .termthemes import KONSOLE, Appearance
 from .terminal import TerminalWidget
 from .tray import TrayState
-from .workers import FlatpakChecker, LockWaiter
+from .workers import FirmwareChecker, FlatpakChecker, LockWaiter
 
 # Two looks for the one banner, and the rule for choosing is whether something
 # is wrong with this computer. Orange says so. Everything else - a statement of
@@ -404,6 +405,26 @@ def _add_package_rows(group: QTreeWidgetItem, packages) -> None:
             parent.addChild(QTreeWidgetItem([_package_label(p, usual_arch), *_versions(p)]))
 
 
+# How long a Flatpak and firmware check counts as fresh for refresh_extras():
+# long enough to cover the check this window started itself, whose status file
+# arrives a minute or so later, and far shorter than any check interval.
+_EXTRAS_FRESH_FOR = 300  # seconds
+
+# The firmware group's name in the list. The one place the word is explained,
+# in the user's own wording.
+_FIRMWARE_GROUP = "Firmware (the built-in software for your computer's hardware)"
+
+
+def _firmware_tooltip(u) -> str:
+    """A firmware row's tooltip: whose it is and what installing it involves."""
+    lines = [", ".join(x for x in (u.vendor, u.summary) if x)]
+    if u.needs_power:
+        lines.append("Installs only while the computer is plugged in.")
+    if u.needs_reboot:
+        lines.append("Takes effect after the computer restarts.")
+    return "\n".join(line for line in lines if line)
+
+
 class _GroupToggle(QObject):
     """The tickbox on a group row, with the part of QCheckBox the window uses.
 
@@ -463,6 +484,12 @@ class _GroupToggle(QObject):
 
 class MainWindow(QMainWindow):
     stateChanged = Signal(object, str)  # TrayState, tooltip
+    # The number of updates in the list, once every part of a check is back:
+    # the package check, Flatpak and (unless switched off) firmware. What the
+    # desktop notification is decided from (app._on_updates_counted), so one
+    # check gives one notification with the whole count, never "3" and then
+    # "5" as the parts arrive.
+    updatesCounted = Signal(int)
     checkRequested = Signal()
     settingsApplied = Signal()  # emitted after the settings dialog is accepted
     restartRequested = Signal()  # "Restart App" clicked on the update notice
@@ -512,6 +539,17 @@ class MainWindow(QMainWindow):
         self._has_been_shown = False
         self._flatpak = FlatpakChecker(self)
         self._flatpak.finished.connect(self._on_flatpak_result)
+        self._firmware = FirmwareChecker(self)
+        self._firmware.finished.connect(self._on_firmware_result)
+        # Whether the run in progress installs firmware that takes effect
+        # only after a restart. Set when the run starts, from the list the
+        # user was looking at; the check after the run replaces that list.
+        self._run_firmware_reboot = False
+        self._firmware_checked = False
+        # When the Flatpak and firmware checks last started (time.monotonic),
+        # so that a status file arriving from a check this window started
+        # does not start them a second time (refresh_extras()).
+        self._extras_started: float | None = None
         self._lock_waiter = LockWaiter(self)
         self._lock_waiter.finished.connect(self._on_lock_wait_done)
 
@@ -520,6 +558,7 @@ class MainWindow(QMainWindow):
         # so the step names no longer go to the status bar as well.
         self._runner.progressChanged.connect(self._on_run_progress)
         self._runner.finished.connect(self._on_run_finished)
+        self._runner.stepStarted.connect(self._on_step_started)
         self._terminal.clearRequested.connect(self._reset_log_view)
 
         self._privileged.checkFinished.connect(self._on_check_finished)
@@ -672,7 +711,8 @@ class MainWindow(QMainWindow):
         # their own above the list.
         self._chk_system = _GroupToggle(self)
         self._chk_flatpak = _GroupToggle(self)
-        for chk in (self._chk_system, self._chk_flatpak):
+        self._chk_firmware = _GroupToggle(self)
+        for chk in (self._chk_system, self._chk_flatpak, self._chk_firmware):
             chk.toggled.connect(self._update_buttons)
         self._tree.itemChanged.connect(self._on_tree_item_changed)
         self._splitter.addWidget(top)
@@ -829,6 +869,7 @@ class MainWindow(QMainWindow):
             [alias for alias, _name in self._status.zypper.failed_repos]
         )
         self._render()
+        self._report_count()
 
     def _lost_the_lock(self, incoming) -> bool:
         """Is *incoming* a locked-out check arriving over a list we already have?
@@ -908,7 +949,47 @@ class MainWindow(QMainWindow):
         )
         self._set_busy(True, "Checking for updates…")
         self.stateChanged.emit(TrayState.CHECKING, "Checking for updates…")
+        self._start_extras()
+
+    def _start_extras(self) -> None:
+        """Start the Flatpak and firmware checks, which run as the user."""
+        self._extras_started = time.monotonic()
         self._flatpak.start()
+        # Not at all when firmware is switched off in Settings: no download
+        # from the LVFS for someone who said they do not want it.
+        if self._settings.load().include_firmware:
+            self._firmware.start()
+
+    def refresh_extras(self) -> None:
+        """Re-check Flatpak and firmware after a check this window did not start.
+
+        The scheduled check runs as root from a timer and only covers the
+        system's packages, so without this a Flatpak or firmware update would
+        wait for someone to press Check now. Called by the app whenever the
+        status file changes; skipped when they started in the last few
+        minutes, which is the case for every check this window started itself.
+        """
+        if self._runner.is_running:
+            return
+        if (
+            self._extras_started is not None
+            and time.monotonic() - self._extras_started < _EXTRAS_FRESH_FOR
+        ):
+            return
+        self._start_extras()
+
+    def _report_count(self) -> None:
+        """Emit updatesCounted, but only once every part of a check is back."""
+        if (
+            self._privileged.check_running
+            or self._flatpak.is_running
+            or self._firmware.is_running
+            or not self._flatpak_checked
+        ):
+            return
+        if self._settings.load().include_firmware and not self._firmware_checked:
+            return
+        self.updatesCounted.emit(self._visible_total())
 
     def _on_wait_for_lock_clicked(self) -> None:
         """Wait for PackageKit or our own check to finish, then check again."""
@@ -964,6 +1045,19 @@ class MainWindow(QMainWindow):
         self._status.flatpak = result
         self._flatpak_checked = True
         self._render()
+        self._report_count()
+
+    def _on_firmware_result(self, result) -> None:
+        # A failed firmware check is not shown as a problem: the computer's
+        # software was still checked, and fwupd's own words would be the only
+        # thing to say. It leaves the firmware group empty until next time.
+        self._firmware_checked = True
+        # Nor does it throw away a list an earlier check found: fwupd being
+        # busy for a moment says nothing about whether the updates are there.
+        if not (result.error and not result.updates and self._status.firmware.updates):
+            self._status.firmware = result
+            self._render()
+        self._report_count()
 
     def _apply_appearance(self, a: Appearance) -> None:
         """Style the terminal from one Appearance.
@@ -1053,7 +1147,8 @@ class MainWindow(QMainWindow):
         do_fp_user = self._chk_flatpak.isChecked() and any(
             r.installation == "user" for r in flatpak_refs
         )
-        if not (do_zypper or do_fp_sys or do_fp_user):
+        do_fw = self._chk_firmware.isChecked() and self._firmware_count() > 0
+        if not (do_zypper or do_fp_sys or do_fp_user or do_fw):
             return
 
         dup_args = dup_args_from_prefs(prefs)
@@ -1072,6 +1167,11 @@ class MainWindow(QMainWindow):
             steps_run.append("Flatpak update for all users")
         if do_fp_user:
             steps_run.append("Flatpak update for your own apps")
+        if do_fw:
+            steps_run.append(
+                "Firmware update. It asks before it installs anything, and "
+                "there is no snapshot to go back to."
+            )
         lines = ["The following will run in the terminal below:"]
         lines += [f"  {i}. {text}" for i, text in enumerate(steps_run, 1)]
 
@@ -1095,10 +1195,21 @@ class MainWindow(QMainWindow):
         # The solver's question turns -y off for zypper only.
         if (do_fp_sys or do_fp_user) and prefs.dup_non_interactive:
             notes.append("Flatpak apps update without asking to confirm")
+        if (do_fp_sys or do_fp_user) and prefs.cleanup_after_update:
+            notes.append(
+                "Remove the shared Flatpak parts (runtimes) that no app "
+                "uses any more"
+            )
         if notes:
             lines.append("")
             lines.append("Options in effect:")
             lines += [f"  {i}. {n}" for i, n in enumerate(notes, 1)]
+        if do_fw and any(u.needs_power for u in self._status.firmware.updates):
+            lines.append("")
+            lines.append(
+                "Keep the computer plugged in. Some of the firmware will not "
+                "install while it runs on battery."
+            )
         if do_zypper:
             # Spell the command out: the free-text options field is stored in
             # the user's config, so this is the only place the exact argument
@@ -1127,7 +1238,9 @@ class MainWindow(QMainWindow):
             do_flatpak_system=do_fp_sys,
             do_flatpak_user=do_fp_user,
             flatpak_yes=prefs.dup_non_interactive,
+            do_firmware=do_fw,
         )
+        self._run_firmware_reboot = do_fw and self._status.firmware.needs_reboot
         self._terminal_box.show()
         self._update_log_controls()
         self._terminal.append_notice("\n".join(lines))
@@ -1147,6 +1260,18 @@ class MainWindow(QMainWindow):
         if maximum:
             self._run_bar.setValue(value)
 
+    def _on_step_started(self, _label: str) -> None:
+        # Firmware cannot be stopped part way without risking the device, and
+        # Ctrl-C would only stop fwupdmgr while the flashing carried on.
+        can_stop = self._runner.can_stop
+        self._btn_cancel.setEnabled(can_stop)
+        self._btn_cancel.setToolTip(
+            ""
+            if can_stop
+            else "A firmware update cannot be stopped part way through. It "
+            "usually takes a minute or two."
+        )
+
     def _runner_cancel(self) -> None:
         # Stop update sends Ctrl-C to the step that is running now and drops the
         # rest (UpdateRunner.cancel). The progress row then says it is stopping.
@@ -1156,8 +1281,15 @@ class MainWindow(QMainWindow):
     def _on_run_finished(self, ok: bool, message: str) -> None:
         self._set_running(False)
         self._statusbar(message)
-        if ok and self._status.zypper.need_reboot:
+        # By the steps that finished, not by the run as a whole: firmware runs
+        # last and may refuse (on battery), which must not lose the offer a
+        # finished system update earned.
+        done = self._runner.succeeded
+        if ("zypper" in done and self._status.zypper.need_reboot) or (
+            "firmware" in done and self._run_firmware_reboot
+        ):
             self._handle_reboot_needed()
+        self._run_firmware_reboot = False
         # Kept until the next run or until the log is cleared, not merely
         # shown: the re-check below ends in a render, which used to wipe it
         # half a minute later.
@@ -1188,11 +1320,18 @@ class MainWindow(QMainWindow):
     def _include_flatpak(self) -> bool:
         return self._settings.load().include_flatpak
 
+    def _firmware_count(self) -> int:
+        """Firmware updates on offer, or 0 while firmware is switched off."""
+        if not self._settings.load().include_firmware:
+            return 0
+        return self._status.firmware.count
+
     def _render(self) -> None:
         z = self._status.zypper
         f = self._status.flatpak
         fp_count = f.count if self._include_flatpak() else 0
-        total = z.count + fp_count
+        fw_count = self._firmware_count()
+        total = z.count + fp_count + fw_count
 
         # Rebuilding the rows fires itemChanged for every check state set on
         # the way; none of those is the user ticking anything.
@@ -1200,6 +1339,7 @@ class MainWindow(QMainWindow):
         self._tree.clear()
         self._chk_system.unbind()
         self._chk_flatpak.unbind()
+        self._chk_firmware.unbind()
         if z.count:
             # Counted the same way as the kind headings under it, "To be
             # updated (6)", so the two levels read as one list.
@@ -1221,6 +1361,13 @@ class MainWindow(QMainWindow):
                 where = "for all users" if r.installation == "system" else "for you"
                 row.setToolTip(0, f"Installed {where}, from {r.origin}")
                 group.addChild(row)
+        if fw_count:
+            # The one place the word is explained, as the group's own name.
+            group = self._add_group(_FIRMWARE_GROUP, self._chk_firmware)
+            for u in self._status.firmware.updates:
+                row = QTreeWidgetItem([u.device, u.installed, u.version])
+                row.setToolTip(0, _firmware_tooltip(u))
+                group.addChild(row)
         self._tree.expandAll()
         self._tree.blockSignals(False)
         self._list_stack.setCurrentIndex(0 if self._tree.topLevelItemCount() else 1)
@@ -1230,6 +1377,7 @@ class MainWindow(QMainWindow):
         for chk, available in (
             (self._chk_system, self._system_update_possible()),
             (self._chk_flatpak, fp_count > 0),
+            (self._chk_firmware, fw_count > 0),
         ):
             if not available:
                 chk.setChecked(False)
@@ -1320,7 +1468,7 @@ class MainWindow(QMainWindow):
 
     def _on_tree_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
         # Only a group row's tickbox means anything; package rows have none.
-        for toggle in (self._chk_system, self._chk_flatpak):
+        for toggle in (self._chk_system, self._chk_flatpak, self._chk_firmware):
             if toggle.item is item and column == 0:
                 toggle.setChecked(item.checkState(0) == Qt.Checked)
 
@@ -1364,9 +1512,7 @@ class MainWindow(QMainWindow):
         window and the panel cannot disagree.
         """
         z = self._status.zypper
-        total = z.count + (
-            self._status.flatpak.count if self._include_flatpak() else 0
-        )
+        total = self._visible_total()
         if z.error and not z.count:
             # z.error is zypper's or the helper's own wording; the window's
             # banner keeps it in a tooltip, and the panel says what it means.
@@ -1400,8 +1546,10 @@ class MainWindow(QMainWindow):
 
     def _update_buttons(self) -> None:
         fp = self._status.flatpak.count if self._include_flatpak() else 0
-        has = (self._chk_system.isChecked() and self._system_update_possible()) or (
-            self._chk_flatpak.isChecked() and fp > 0
+        has = (
+            (self._chk_system.isChecked() and self._system_update_possible())
+            or (self._chk_flatpak.isChecked() and fp > 0)
+            or (self._chk_firmware.isChecked() and self._firmware_count() > 0)
         )
         # Not just the runner: a check holds zypper's lock for half a minute
         # at a time, and an update started inside that window is two of our own
@@ -1434,11 +1582,15 @@ class MainWindow(QMainWindow):
         self._splitter.widget(0).setVisible(not running)
         self._btn_update.setVisible(not running)
         self._btn_cancel.setVisible(running)
+        # Each run starts stoppable; _on_step_started() greys it for firmware.
+        self._btn_cancel.setEnabled(True)
+        self._btn_cancel.setToolTip("")
         self._btn_check.setEnabled(not running)
         self._chk_system.setEnabled(not running and self._system_update_possible())
         self._chk_flatpak.setEnabled(
             not running and self._status.flatpak.count > 0
         )
+        self._chk_firmware.setEnabled(not running and self._firmware_count() > 0)
         self._run_box.setVisible(running)
         if not running:
             # Ready for the next run: no count left over from this one.
@@ -1751,7 +1903,7 @@ class MainWindow(QMainWindow):
 
     def _visible_total(self) -> int:
         fp = self._status.flatpak.count if self._include_flatpak() else 0
-        return self._status.zypper.count + fp
+        return self._status.zypper.count + fp + self._firmware_count()
 
     def _busy_with_the_package_system(self) -> bool:
         """Is one of our own jobs holding zypper's lock?
@@ -1803,11 +1955,16 @@ class MainWindow(QMainWindow):
     # -- settings -------------------------------------------------------- #
 
     def open_settings(self) -> None:
+        had_firmware = self._settings.load().include_firmware
         dlg = SettingsDialog(self._settings, self._privileged, self)
         dlg.exec()
         p = self._settings.load()
         self._apply_appearance(appearance_from_prefs(p))
         self._watch_konsole(p)
+        # Switched on just now: look for firmware at once rather than at the
+        # next check, which can be hours away.
+        if p.include_firmware and not had_firmware and not self._runner.is_running:
+            self._firmware.start()
         self.setWindowIcon(window_icon(p.icon_style))
         self._render()
         self.settingsApplied.emit()
@@ -1825,8 +1982,8 @@ class MainWindow(QMainWindow):
             self,
             f"About {APP_NAME}",
             f"<b>{APP_NAME}</b><br>Version {__version__}"
-            "<br><br>Checks for and installs openSUSE Tumbleweed and Flatpak "
-            "updates from the system tray."
+            "<br><br>Checks for and installs openSUSE Tumbleweed, Flatpak "
+            "and firmware updates from the system tray."
             '<br><br><a href="https://github.com/Barniclebazil/tumbleweed-updater">'
             "github.com/Barniclebazil/tumbleweed-updater</a>",
         )

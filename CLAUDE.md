@@ -219,6 +219,58 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
   direct, not through zypper's proxy: behind a mandatory proxy it fails, which
   means no minimum. `tests/conftest.py` stubs `run_speed_test` for every test
   but `test_mirrorspeed.py`, which would otherwise time real mirrors.
+* **Firmware** (idea from OneUp) goes through fwupd and follows the Flatpak
+  path exactly: checked by the GUI as the user, not by `helper/check`, so the
+  overnight timer does not cover it and the status file never carries it
+  (`UpdateStatus.firmware` exists in memory only). `sources.check_firmware()`
+  (Qt-free, never raises) runs `fwupdmgr refresh` and then
+  `get-updates --json`, both with `--no-authenticate` and stdin closed, so a
+  check can never put up a password window, for instance while another
+  user's session is the active one. Measured on fwupd 2.1.10, 28/11/2026:
+  openSUSE ships `fwupd-refresh.timer` disabled, and this app switches off
+  Discover's notifier, so without the refresh nothing keeps the list current;
+  the refresh downloads only when its copy is over a day old (the LVFS's
+  `RefreshInterval`) and otherwise answers FwupdError 9 ("Metadata is up to
+  date") with exit 2, so running it at the package check's cadence costs
+  nothing. Never `--force`. Code 9 from `get-updates` means nothing to do; no
+  `fwupdmgr` means `available=False` and no group. `refresh-remote` is
+  `auth_admin:auth_admin_keep:yes` in polkit-default-privs, which is why the
+  active session never needed a password anyway. A failed firmware check
+  shows nothing: the group just stays empty. The window starts
+  `workers.FirmwareChecker` beside the Flatpak one from `_start_check()`, and
+  not at all while `Prefs.include_firmware` is off (no LVFS traffic for
+  someone who said no); switching it on in Settings starts one at once. The
+  group is `_FIRMWARE_GROUP`, "Firmware (the built-in software for your
+  computer's hardware)", the user's own wording and the one place the word is
+  explained, with no count after it; rows are device / installed / new, and
+  the tooltip says when one needs mains power (`require-ac`) or a restart
+  (`needs-reboot`). Counted in `_visible_total()`, so the headline, the tray
+  and the desktop notification include it (see `app.py` below). The run's last step is `pkexec run-update --firmware`
+  (`build_queue(do_firmware=)`), last so a refusal on battery holds up none of
+  the software, and as root so the zypper step's password covers it instead
+  of fwupd's own `update-internal` (`auth_admin_keep`). The helper takes
+  `--firmware` only first and alone and runs `FWUPDMGR_UPDATE`: **never
+  `-y`**, whatever "Install without asking me to confirm" says, because `-y`
+  also answers yes to sending a hardware report to the LVFS. That is about the
+  user's privacy, not a safeguard: a local caller riding a cached
+  `auth_admin_keep` controls stdin and can answer fwupdmgr's questions, so
+  the update action now also covers flashing what the LVFS offers, about the
+  same power `zypper dup` already gives (its polkit message says so).
+  `--no-reboot-check`, because the window's restart offer is used instead;
+  exit 2 (nothing left to install) maps to 0. There is no snapshot of
+  firmware, and the run's intro says so. **Stop is greyed out for the
+  firmware step** (`Step.can_stop=False`, `UpdateRunner.can_stop`,
+  `MainWindow._on_step_started()`): Ctrl-C would kill fwupdmgr while the
+  daemon went on flashing, and the window would report a cancel.
+  **The restart offer goes by the steps that finished**, from
+  `UpdateRunner.succeeded` (`Step.kind`), not by the run as a whole, so a
+  firmware refusal on battery at the end keeps the offer a finished system
+  update earned. For firmware it uses `_run_firmware_reboot`, taken from the
+  list when the run started; `needs-shutdown` counts as `needs-reboot`.
+  Accepted: if fwupdmgr installed nothing (the user answered "n", or exit 2)
+  the offer still appears, and it is not yet measured whether `get-updates`
+  keeps listing a device whose new firmware waits for the restart. A failed
+  firmware check keeps the list an earlier one found.
 * **`terminal.py`** is a real terminal: `pty_session.py` runs the child on a PTY
   wired to a `QSocketNotifier`; `_Screen` subclasses `pyte.Screen` to keep a
   scrollback deque. `runner.py` drives a queue of steps (zypper dup → flatpak
@@ -271,6 +323,22 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
   reach the label; the new-version notice is `#1d63d1`.
 * **`app.py`** owns the `QApplication`, single-instance `QLocalServer`, tray,
   window, and `PrivilegedRunner`. `MainWindow.stateChanged` → `TrayIcon`.
+  **The desktop notification counts every kind of update.** It used to be
+  decided from the status file alone, which carries only the system's
+  packages, so Flatpak updates never notified, and the scheduled check
+  refreshed neither Flatpak nor firmware. Now `_reload_status()` applies the
+  file and calls `MainWindow.refresh_extras()`, which re-runs the Flatpak and
+  firmware checks unless they started within `_EXTRAS_FRESH_FOR` (300 s), the
+  case for every check the window started itself; and the window emits
+  `updatesCounted(total)` from `_report_count()` only once every part is back
+  (no check, Flatpak or firmware job running, Flatpak checked at least once,
+  firmware too unless it is switched off). `_on_updates_counted()` applies
+  `_should_notify()` to that, so one check gives one notification with the
+  whole count. The first count after start-up is the baseline
+  (`_last_total` = -1), so nothing pops up at login for updates already
+  known; when the launch check lands after the first Flatpak and firmware
+  answers, packages it newly finds still notify, otherwise they become part
+  of the baseline.
 * **`packagekit.py`** (Qt-free) reads `/run/zypp.pid` and waits on it. Measured
   behaviour, not assumed: packagekitd takes the lock when a transaction starts
   and releases it the instant that transaction ends (15-30s for a refresh); an
@@ -571,11 +639,23 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
   then execs), so the password typed for the zypper step covers the Flatpak
   step. Not yet measured: a zypper step that outlasts polkit's keep period may
   ask once more. The helper takes `--flatpak` only as the very first argument
-  (`--cleanup --flatpak` is refused by `dupargs`), allows `-y` and nothing
-  else, passes `--system` explicitly because root's plain `flatpak update`
+  (`--cleanup --flatpak` is refused by `dupargs`), allows `--cleanup` then
+  `-y`, in that order, and nothing else, passes `--system` explicitly because root's plain `flatpak update`
   would also update root's own per-user installation, defaults `XDG_DATA_DIRS`
   because pkexec clears it and Flatpak warns otherwise, and does not wait for
   zypp's lock in this mode, since Flatpak does not use it.
+  **"Free up disk space after updating" covers Flatpak too** (idea from
+  OneUp): with `Prefs.cleanup_after_update` the system step gets
+  `--flatpak --cleanup` and the helper follows a successful update with
+  `flatpak uninstall --system --unused`, and `build_queue()` adds a last step,
+  `flatpak --user uninstall --unused`. Both are tidying, like `zypper clean`,
+  so neither decides whether the run worked: the helper returns 0 whatever
+  the uninstall says, and the user's step is `Step.best_effort`, whose failure
+  `_step_done()` notes in the terminal and passes over (a Stop still stops
+  the run, whatever exit code the step picks on Ctrl-C: the guard is
+  `_cancelling`, not the sign of the code). Flatpak keeps runtimes installed on purpose (it pins them), and
+  with nothing to remove prints "Nothing unused to uninstall" and exits 0
+  (measured, Flatpak 1.18.6).
 * The pre/post Btrfs snapshots around `zypper dup` itself are **not** taken
   here — `zypper dup` triggers `snapper-zypp-plugin` for those. `helper/check`
   only reports whether that plugin is installed; the window shows a warning

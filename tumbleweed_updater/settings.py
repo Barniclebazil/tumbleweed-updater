@@ -95,6 +95,9 @@ class Prefs:
     # Extra arguments appended to ``zypper dup`` (advanced; empty by default).
     zypper_dup_args: str = ""
     include_flatpak: bool = True
+    # Firmware through fwupd (sources.check_firmware). Ignored where fwupd is
+    # not installed, since there is then nothing to check.
+    include_firmware: bool = True
     # Update behaviour toggles (all map to well-known zypper dup options).
     dup_allow_vendor_change: bool = False
     dup_non_interactive: bool = False
@@ -164,6 +167,9 @@ class SettingsStore:
             notify_on_updates=_as_bool(s.value("ui/notify", d.notify_on_updates)),
             zypper_dup_args=s.value("zypper/dupArgs", d.zypper_dup_args, str),
             include_flatpak=_as_bool(s.value("flatpak/include", d.include_flatpak)),
+            include_firmware=_as_bool(
+                s.value("firmware/include", d.include_firmware)
+            ),
             term_font_family=s.value("term/fontFamily", d.term_font_family, str),
             term_font_size=_as_int(
                 s.value("term/fontSize", d.term_font_size), d.term_font_size
@@ -209,6 +215,7 @@ class SettingsStore:
         s.setValue("ui/notify", p.notify_on_updates)
         s.setValue("zypper/dupArgs", p.zypper_dup_args)
         s.setValue("flatpak/include", p.include_flatpak)
+        s.setValue("firmware/include", p.include_firmware)
         s.setValue("term/fontFamily", p.term_font_family)
         s.setValue("term/fontSize", p.term_font_size)
         s.setValue("term/bg", p.term_bg)

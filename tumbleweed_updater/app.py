@@ -155,6 +155,7 @@ class Application:
         if hasattr(hints, "colorSchemeChanged"):
             hints.colorSchemeChanged.connect(lambda _=None: self._refresh_app_icon())
         self.window.settingsApplied.connect(self._on_settings_applied)
+        self.window.updatesCounted.connect(self._on_updates_counted)
         self.window.restartRequested.connect(self.restart)
         self.window.quitRequested.connect(self._quit)
 
@@ -176,7 +177,7 @@ class Application:
         self._watcher.fileChanged.connect(self._on_status_touched)
         self._watcher.directoryChanged.connect(self._on_status_touched)
 
-        self._reload_status(notify=False)
+        self._reload_status()
 
         prefs = self.settings.load()
 
@@ -242,16 +243,29 @@ class Application:
         if STATUS_FILE not in self._watcher.files() and os.path.exists(STATUS_FILE):
             self._watcher.addPath(STATUS_FILE)
 
-    def _reload_status(self, notify: bool = True) -> None:
+    def _reload_status(self) -> None:
         status = read_status()
         if status is None:
             return
-        # Before the deferral is read: this can clear it, when the check comes
-        # back with the reason for it gone.
         self.window.apply_zypper_status(status)
-        total = status.total
+        # Any check writes the file, the scheduled one included, and that one
+        # covers only the system's packages: Flatpak and firmware are checked
+        # here, as the user, unless they were a minute ago.
+        self.window.refresh_extras()
+        self._check_for_update()
+
+    def _on_updates_counted(self, total: int) -> None:
+        """Notify from the whole count, once every part of a check is back.
+
+        Not from the status file alone, which carries only the system's
+        packages: that left Flatpak, and then firmware, never notifying. The
+        first count after start-up is the baseline (_last_total starts at -1),
+        so updates the user already knew about do not pop up at every login.
+        The window applies the status before it counts, so a deferral the
+        check has just ended is already gone when it is read here.
+        """
         if _should_notify(
-            notify=notify,
+            notify=True,
             notify_on_updates=self.settings.load().notify_on_updates,
             total=total,
             last_total=self._last_total,
@@ -265,7 +279,6 @@ class Application:
                 8000,
             )
         self._last_total = total
-        self._check_for_update()
 
     def _check_for_update(self) -> None:
         if self._update_notified:

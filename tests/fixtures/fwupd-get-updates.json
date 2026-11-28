@@ -1,0 +1,179 @@
+{
+  "Devices": [
+    {
+      "Name": "Unifying Receiver",
+      "DeviceId": "61922de018c4093d6dd4df3b70afc9de9e0daf41",
+      "Summary": "Miniaturised USB wireless receiver",
+      "Plugin": "logitech_hidpp",
+      "Protocols": [
+        "com.logitech.unifyingsigned"
+      ],
+      "Flags": [
+        "updatable",
+        "supported",
+        "signed-payload",
+        "can-emulation-tag"
+      ],
+      "Vendor": "Logitech",
+      "Version": "RQR12.11_B0032",
+      "VersionFormat": "plain",
+      "Icons": [
+        "usb-receiver"
+      ],
+      "InstallDuration": 30,
+      "Releases": [
+        {
+          "AppstreamId": "com.logitech.Unifying.RQR12.signed.firmware",
+          "ReleaseId": "99999",
+          "RemoteId": "lvfs",
+          "Name": "Unifying",
+          "NameVariantSuffix": "Signed RQR12",
+          "Summary": "Firmware for the Logitech Unifying Receiver (RQR12.xx)",
+          "Version": "RQR12.12_B0033",
+          "Filename": "Logitech-Unifying-RQR12.11_B0032.cab",
+          "Protocol": "com.logitech.unifyingsigned",
+          "Categories": [
+            "X-UsbReceiver",
+            "X-Mouse"
+          ],
+          "License": "LicenseRef-proprietary",
+          "Size": 56616,
+          "Created": 1563408000,
+          "Homepage": "http://support.logitech.com/en-us/software/unifying",
+          "Urgency": "high",
+          "Vendor": "Logitech",
+          "Flags": [
+            "trusted-metadata"
+          ],
+          "InstallDuration": 30
+        },
+        {
+          "AppstreamId": "com.logitech.Unifying.RQR12.signed.firmware",
+          "ReleaseId": "3582",
+          "RemoteId": "lvfs",
+          "Name": "Unifying",
+          "NameVariantSuffix": "Signed RQR12",
+          "Summary": "Firmware for the Logitech Unifying Receiver (RQR12.xx)",
+          "Description": "<p>This release addresses an encrypted keystroke injection vulnerability sent by pointing devices.The vulnerability is complex to replicate and would require a hacker to be physically close to a target.</p>",
+          "Version": "RQR12.11_B0032",
+          "Filename": "Logitech-Unifying-RQR12.11_B0032.cab",
+          "Protocol": "com.logitech.unifyingsigned",
+          "Categories": [
+            "X-UsbReceiver",
+            "X-Mouse"
+          ],
+          "Checksum": [
+            "9b1a1bde9bdcaa0662ced264748b59c2cf31887e",
+            "bd7aa77ee66f98527df74fae678ced05992dc1f9f5ca4e3aac5f21ce339ea5f5"
+          ],
+          "License": "LicenseRef-proprietary",
+          "Size": 56616,
+          "Created": 1563408000,
+          "Locations": [
+            "https://fwupd.org/downloads/bd7aa77ee66f98527df74fae678ced05992dc1f9f5ca4e3aac5f21ce339ea5f5-Logitech-Unifying-RQR12.11_B0032.cab"
+          ],
+          "Homepage": "http://support.logitech.com/en-us/software/unifying",
+          "Urgency": "high",
+          "Vendor": "Logitech",
+          "Flags": [
+            "trusted-metadata"
+          ],
+          "InstallDuration": 30
+        }
+      ]
+    },
+    {
+      "Name": "Radeon RX 9070 XT",
+      "DeviceId": "594baa45f6742120d71dd82166e762f1529c2a8a",
+      "Summary": "7550OG.23.8.0.68.AS31P",
+      "Plugin": "amd_gpu",
+      "Protocols": [
+        "com.amd.pspvbflash"
+      ],
+      "Flags": [
+        "internal",
+        "updatable",
+        "needs-reboot",
+        "can-verify",
+        "can-verify-image",
+        "dual-image",
+        "self-recovery",
+        "usable-during-update",
+        "signed-payload",
+        "can-emulation-tag"
+      ],
+      "Vendor": "AMD",
+      "Version": "100",
+      "VersionFormat": "number",
+      "Icons": [
+        "video-display"
+      ],
+      "InstallDuration": 70,
+      "Releases": [
+        {
+          "AppstreamId": "example.firmware",
+          "Version": "101",
+          "Summary": "Firmware for the Radeon RX 9070 XT",
+          "Flags": [
+            "trusted-metadata"
+          ]
+        }
+      ]
+    },
+    {
+      "Name": "Fanxiang S500Pro 1TB",
+      "DeviceId": "49ffd69cc41843a9730e797bda5fdb30a3e928d4",
+      "Summary": "NVM Express solid state drive",
+      "Plugin": "nvme",
+      "Protocols": [
+        "org.nvmexpress"
+      ],
+      "Flags": [
+        "internal",
+        "updatable",
+        "require-ac",
+        "usable-during-update",
+        "can-emulation-tag"
+      ],
+      "Vendor": "MAXIO",
+      "Version": "15527",
+      "VersionFormat": "plain",
+      "Icons": [
+        "drive-harddisk"
+      ],
+      "Releases": [
+        {
+          "AppstreamId": "example.firmware",
+          "Version": "15600",
+          "Summary": "Firmware for the Fanxiang S500Pro 1TB",
+          "Flags": [
+            "trusted-metadata"
+          ]
+        }
+      ]
+    },
+    {
+      "Name": "No releases",
+      "DeviceId": "49ffd69cc41843a9730e797bda5fdb30a3e928d4",
+      "Summary": "NVM Express solid state drive",
+      "Plugin": "nvme",
+      "Protocols": [
+        "org.nvmexpress"
+      ],
+      "Flags": [
+        "internal",
+        "updatable",
+        "require-ac",
+        "usable-during-update",
+        "can-emulation-tag"
+      ],
+      "Vendor": "MAXIO",
+      "Version": "15527",
+      "VersionFormat": "plain",
+      "Icons": [
+        "drive-harddisk"
+      ],
+      "Releases": []
+    }
+  ]
+}
