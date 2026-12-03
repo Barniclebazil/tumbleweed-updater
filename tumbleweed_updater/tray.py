@@ -3,10 +3,9 @@
 States:
 
 * **idle**       - monochrome, follows the Plasma light/dark theme.
-* **updates**    - orange (Breeze's #f67400, not openSUSE's; see icons.py),
-                   with an orange dot in the corner so that the shape changes
-                   as well as the colour, for colour-blind users and
-                   monochrome panel themes.
+* **updates**    - orange (Breeze's #f67400, not openSUSE's; see icons.py).
+                   Only the colour changes: there used to be an orange dot in
+                   the corner as well, removed at the user's request.
 * **installing** - the same: there are updates, and they are going in.
 * **checking**   - no icon of its own. The mark keeps saying whatever it
                    already knew, and only the tooltip changes.
@@ -26,7 +25,7 @@ from PySide6.QtGui import QAction, QGuiApplication
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 from . import APP_NAME
-from .icons import error_icon, idle_icon, text_color, updates_badged_icon
+from .icons import error_icon, idle_icon, text_color, updates_icon
 from .settings import DEFAULT_ICON_STYLE, SettingsStore
 
 
@@ -111,7 +110,7 @@ class TrayIcon(QSystemTrayIcon):
     def _refresh_icon(self) -> None:
         style = self._style()
         if self._state in (TrayState.UPDATES, TrayState.INSTALLING):
-            self.setIcon(updates_badged_icon(style))
+            self.setIcon(updates_icon(style))
         elif self._state is TrayState.ERROR:
             self.setIcon(error_icon(style, text_color()))
         else:

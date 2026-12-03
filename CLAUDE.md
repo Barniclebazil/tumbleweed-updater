@@ -70,9 +70,12 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
   `data/icons/styles/<name>.svg` (`currentColor` stroke). **Tray**: idle →
   palette text colour so it follows the theme, `UPDATES` and `INSTALLING` →
   `#f67400`, which is Breeze's orange and not openSUSE's, chosen to stand out
-  in a panel, plus a dot in the corner (`updates_badged_icon()`), so the state
-  differs from idle by shape as well as colour, for colour-blind users and
-  monochrome panels. `ERROR` is the idle mark with a red `#da4453` dot
+  in a panel (`updates_icon()`, the same mark the window shows beside its
+  headline). **Only the colour changes, with no dot**: the user's decision on
+  03/12/2026. An orange dot in the corner had been added so the state differed
+  from idle by shape too, for colour-blind users and monochrome panels; the
+  tooltip and the menu's heading still say it in words. Do not put it back
+  without asking. `ERROR` is the idle mark with a red `#da4453` dot
   (`error_icon()`): red, never orange, since a failed check must not look like
   "all is well" nor like "there are updates". The dot is cut out of the mark
   after supersampling (`_add_badge()`), never drawn in the SVG, where the

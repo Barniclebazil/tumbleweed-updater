@@ -79,6 +79,7 @@ _CORRECT_UPTO = 24
 _ATTENTION = "#f67400"
 # Breeze's negative red, for the tray's badge when a check failed. Orange keeps
 # meaning one thing, there are updates, so a failure needs a colour of its own.
+# The failure is the only state with a badge: updates are the orange mark alone.
 _FAILURE = "#da4453"
 # The badge is this fraction of the icon's width across, and sits in the
 # top-right corner. A third is the smallest that still reads as a dot at the
@@ -202,7 +203,7 @@ def _render(
     the window icon follow the Plasma theme. *title_bar* is for the window
     icon, whose small sizes are corrected for the title bar (see
     _CORRECT_UPTO). *badge* adds a dot in that colour to every size, for the
-    tray (see _add_badge).
+    tray's failed check (see _add_badge).
     """
     data = QByteArray(svg_text.replace("currentColor", color.name()).encode("utf-8"))
     renderer = QSvgRenderer(data)
@@ -224,21 +225,15 @@ def idle_icon(style: str, color: QColor) -> QIcon:
 
 
 def updates_icon(style: str) -> QIcon:
-    svg = _style_svg(style)
-    return _render(svg, QColor(_ATTENTION)) if svg else _fallback()
+    """The tray's "updates waiting", and the window's mark beside the headline.
 
-
-def updates_badged_icon(style: str) -> QIcon:
-    """The tray's "updates waiting": the orange mark plus an orange dot.
-
-    The dot is there so the state differs from idle by shape as well as by
-    colour, which a colour-blind user or a monochrome panel theme needs.
+    Only the colour changes, with no dot: the user's choice. The dot was
+    added so that the state differed from idle by shape too, for a
+    colour-blind user or a monochrome panel theme; the tooltip and the menu's
+    heading still say it in words.
     """
     svg = _style_svg(style)
-    if not svg:
-        return _fallback()
-    attention = QColor(_ATTENTION)
-    return _render(svg, attention, badge=attention)
+    return _render(svg, QColor(_ATTENTION)) if svg else _fallback()
 
 
 def error_icon(style: str, color: QColor) -> QIcon:
