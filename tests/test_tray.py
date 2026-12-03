@@ -101,19 +101,27 @@ def test_the_menus_update_entry_is_dead_while_installing(tray):
     assert not tray.act_update.isEnabled()
 
 
-def test_updates_icon_has_a_badge_in_the_top_right_corner(tray):
-    """The dot is what tells updates from idle without relying on colour."""
+def _alpha(tray) -> list[int]:
+    image = tray.icon().pixmap(22, 22).toImage()
+    return [image.pixelColor(x, y).alpha() for x in range(22) for y in range(22)]
+
+
+def test_updates_icon_is_the_idle_mark_in_orange_with_no_dot(tray):
+    """Only the colour changes. A dot used to sit in the top-right corner."""
+    tray.set_state(TrayState.IDLE, "Up to date")
+    idle_shape = _alpha(tray)
+
     tray.set_state(TrayState.UPDATES, "42 update(s) available")
     image = tray.icon().pixmap(22, 22).toImage()
-    corner = [image.pixelColor(x, y) for x in range(15, 22) for y in range(0, 7)]
+    solid = [image.pixelColor(x, y) for x in range(22) for y in range(22)
+             if image.pixelColor(x, y).alpha() == 255]
 
-    assert any(c.alpha() == 255 and c.name() == "#f67400" for c in corner)
-
-    tray.set_state(TrayState.IDLE, "Up to date")
-    image = tray.icon().pixmap(22, 22).toImage()
-    corner = [image.pixelColor(x, y) for x in range(15, 22) for y in range(0, 7)]
-
-    assert not any(c.alpha() == 255 and c.name() == "#f67400" for c in corner)
+    assert _alpha(tray) == idle_shape
+    # Within a step of Breeze's orange: the deepening rounds some edges to
+    # #f57300.
+    assert solid
+    assert all(abs(c.red() - 0xf6) <= 1 and abs(c.green() - 0x74) <= 1
+               and c.blue() <= 1 for c in solid)
 
 
 def test_error_does_not_look_like_idle(tray):
