@@ -8,6 +8,7 @@ import threading
 import pytest
 
 from tumbleweed_updater import mirrorspeed as m
+from tumbleweed_updater.mirrorspeed import network_id as _network_id
 
 MB = 1_000_000
 
@@ -359,3 +360,73 @@ def test_an_administrator_s_minimum_means_no_config(monkeypatch):
 )
 def test_a_timeout_is_recognised(output, expected):
     assert m.timed_out(output) is expected
+
+
+# --- The remembered result ---------------------------------------------------
+
+_ROUTE = (
+    "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n"
+    "eth0\t0001A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\n"
+    "eth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\n"
+)
+_ARP = (
+    "IP address       HW type     Flags       HW address            Mask     Device\n"
+    "192.168.1.1      0x1         0x2         aa:bb:cc:dd:ee:ff     *        eth0\n"
+)
+
+
+@pytest.fixture
+def speed_file(tmp_path, monkeypatch):
+    path = tmp_path / "speed.json"
+    monkeypatch.setattr(m, "RESULT_FILE", str(path))
+    monkeypatch.setattr(m, "network_id", lambda: "eth0 aa")
+    return path
+
+
+def test_a_test_is_remembered_for_a_day_on_the_same_network(speed_file, monkeypatch):
+    test = m.SpeedTest({"a/": 10 * MB, "b/": None})
+    m.remember(test)
+    assert m.remembered() == test
+    real = m.time.time()
+    monkeypatch.setattr(m.time, "time", lambda: real + m.RESULT_GOOD_FOR + 1)
+    assert m.remembered() is None
+
+
+def test_another_network_means_a_new_test(speed_file, monkeypatch):
+    m.remember(m.SpeedTest({"a/": 10 * MB}))
+    monkeypatch.setattr(m, "network_id", lambda: "wlan0 bb")
+    assert m.remembered() is None
+    monkeypatch.setattr(m, "network_id", lambda: None)
+    assert m.remembered() is None
+
+
+def test_a_test_that_measured_nothing_is_not_kept(speed_file):
+    m.remember(m.SpeedTest())
+    assert not speed_file.exists()
+
+
+@pytest.mark.parametrize("text", ["", "[]", "{}", '{"time": "x"}', "\x00"])
+def test_a_damaged_file_means_a_new_test(speed_file, text):
+    speed_file.write_text(text)
+    assert m.remembered() is None
+
+
+def test_forgetting_removes_it_and_may_find_nothing(speed_file):
+    m.remember(m.SpeedTest({"a/": 10 * MB}))
+    m.forget()
+    m.forget()
+    assert m.remembered() is None
+
+
+def _proc(tmp_path, route, arp):
+    (tmp_path / "route").write_text(route)
+    (tmp_path / "arp").write_text(arp)
+    return str(tmp_path)
+
+
+def test_a_network_is_known_by_its_router(tmp_path):
+    # conftest replaces the function for everyone else.
+    network_id = _network_id
+    assert network_id(_proc(tmp_path, _ROUTE, _ARP)) == "eth0 aa:bb:cc:dd:ee:ff"
+    assert network_id(_proc(tmp_path, _ROUTE, "header\n")) is None
+    assert network_id(str(tmp_path / "nowhere")) is None

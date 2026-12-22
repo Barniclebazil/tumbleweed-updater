@@ -229,7 +229,7 @@ def test_after_the_last_package_the_bar_creeps_on_by_the_clock(app, monkeypatch)
     assert runner.cancel() is True
     assert not runner._creep.isActive()
     assert _wait(lambda: done != [])
-    assert seen[-1] == ("Stopping the update", 0, 0)
+    assert seen[-1] == (runner_module.STOPPING, 0, 0)
 
 
 def test_another_step_is_named_and_shows_a_moving_bar(app):
@@ -286,7 +286,7 @@ def test_cancelling_stops_the_bar_moving(app):
     assert runner.cancel() is True
     assert _wait(lambda: done != [])
 
-    assert seen[-1] == ("Stopping the update", 0, 0)
+    assert seen[-1] == (runner_module.STOPPING, 0, 0)
     assert not any("installing 2 of 2" in text for text, _v, _m in seen)
 
 

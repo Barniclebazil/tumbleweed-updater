@@ -261,3 +261,31 @@ def test_every_character_is_exactly_one_whole_cell_wide(app):
         font = build_terminal_font("", size)
         advance = QFontMetricsF(font).horizontalAdvance("M" * 40) / 40
         assert abs(advance - round(advance)) < 0.02, (size, advance)
+
+
+def _lines(term):
+    return [line.strip() for line in term.buffer_text().splitlines() if line.strip()]
+
+
+@pytest.mark.parametrize("count", [5, 24, 60])
+def test_a_shorter_window_loses_no_lines(app, count):
+    """The package list comes back after a run and takes half the height. pyte
+    then dropped the lines at the top of the screen, which after a failure are
+    the ones that say why."""
+    term = TerminalWidget()
+    term.resize(600, 500)
+    expected = [f"line {n:02d}" for n in range(count)]
+    term.feed("".join(f"{line}\r\n" for line in expected).encode())
+    for height in (200, 90, 500, 200):
+        term.resize(600, height)
+        term._screen.resize(*term.grid_size())
+        assert _lines(term) == expected
+
+
+def test_output_after_a_resize_goes_on_below(app):
+    term = TerminalWidget()
+    term._screen.resize(20, 80)
+    term.feed(b"".join(b"line %02d\r\n" % n for n in range(18)))
+    term._screen.resize(6, 80)
+    term.feed(b"after\r\n")
+    assert _lines(term)[-2:] == ["line 17", "after"]

@@ -15,13 +15,8 @@ import pytest
 from PySide6.QtCore import QEventLoop, QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from tumbleweed_updater import dialogs
-from tumbleweed_updater.mainwindow import (
-    _DEFERRED_QUESTION,
-    _PUT_OFF_A_QUESTION,
-    _WAITING_FOR_A_CHOICE,
-    MainWindow,
-)
+from tumbleweed_updater import dialogs, restart, runlog, wording
+from tumbleweed_updater.mainwindow import MainWindow
 from tumbleweed_updater.privileged import HELPER_MISSING
 from tumbleweed_updater.tray import TrayState
 from tumbleweed_updater.repos import Repo, ReposResult
@@ -37,6 +32,8 @@ from tumbleweed_updater.sources import (
     Action,
     FirmwareResult,
     FirmwareUpdate,
+    FlatpakRef,
+    FlatpakResult,
     Package,
     UpdateStatus,
     ZypperResult,
@@ -62,7 +59,8 @@ class _StubPrivileged(QObject):
     def repos_running(self) -> bool:
         return False
 
-    def run_check(self, allow_slow_mirrors: bool = False) -> bool:
+    def run_check(self, allow_slow_mirrors: bool = False, solver_args=None) -> bool:
+        self.last_solver_args = solver_args
         self.last_allow_slow_mirrors = allow_slow_mirrors
         self.checks_started += 1
         return True
@@ -91,6 +89,7 @@ def isolated_config_home(tmp_path, monkeypatch):
     SettingsStore().set_disabled_sources([])
     SettingsStore().set_deferred_until(None)
     SettingsStore().note_unreachable_sources([])
+    SettingsStore()._s.remove("update/restartSinceBoot")
 
 
 @pytest.fixture
@@ -247,8 +246,8 @@ def test_a_lock_error_offers_a_way_out(window):
         _status(error="System management is locked by pid 3719", locked=True)
     )
     assert window._banner.isVisibleTo(window)
-    assert window._banner_btn.isVisibleTo(window._banner)
-    text = window._banner_label.text()
+    assert window._banner.button.isVisibleTo(window._banner)
+    text = window._banner.label.text()
     assert "using the package system" in text
     # zypper's own words for this name a pid, and it is usually one of ours.
     assert "3719" not in text
@@ -258,7 +257,7 @@ def test_an_ordinary_error_gets_no_button(window):
     # Nothing the user can do from here, so no button to imply otherwise.
     window.apply_zypper_status(_status(error="Repository 'foo' is invalid."))
     assert window._banner.isVisibleTo(window)
-    assert not window._banner_btn.isVisibleTo(window._banner)
+    assert not window._banner.button.isVisibleTo(window._banner)
 
 
 def test_the_snapshot_warning_still_has_no_button(window):
@@ -268,7 +267,7 @@ def test_the_snapshot_warning_still_has_no_button(window):
     status.snapshots_ok = False
     window.apply_zypper_status(status)
     assert window._banner.isVisibleTo(window)
-    assert not window._banner_btn.isVisibleTo(window._banner)
+    assert not window._banner.button.isVisibleTo(window._banner)
 
 
 def test_waiting_disables_the_button_and_rechecks(window, monkeypatch):
@@ -281,7 +280,7 @@ def test_waiting_disables_the_button_and_rechecks(window, monkeypatch):
 
     window._on_wait_for_lock_clicked()
     assert started["n"] == 1
-    assert window._banner_btn.isEnabled() is False
+    assert window._banner.button.isEnabled() is False
 
 
 def test_waiting_is_ignored_while_a_check_runs(window, monkeypatch):
@@ -321,7 +320,7 @@ def _apply(win, snapshots_ok=True, **zypper_kwargs):
         zypper=ZypperResult(**zypper_kwargs), snapshots_ok=snapshots_ok
     )
     win.apply_zypper_status(status)
-    return win._banner_label.text()
+    return win._banner.label.text()
 
 
 def _banner_showing(win) -> bool:
@@ -331,7 +330,7 @@ def _banner_showing(win) -> bool:
 
 
 def _banner_button(win) -> str:
-    return win._banner_btn.text() if not win._banner_btn.isHidden() else ""
+    return win._banner.button.text() if not win._banner.button.isHidden() else ""
 
 
 def _some_packages(n=3):
@@ -374,8 +373,8 @@ def test_one_unreachable_source_offers_nothing_but_the_deferral(window):
     _apply(window, packages=_some_packages(43), failed_repos=[("vlc", "VLC")])
 
     assert _banner_button(window) == ""
-    assert window._banner_btn_alt.text() == "Remind me tomorrow"
-    assert window._banner_btn_week.text() == "Remind me in a week"
+    assert window._banner.tomorrow.text() == "Remind me tomorrow"
+    assert window._banner.week.text() == "Remind me in a week"
 
 
 def test_a_source_that_has_only_just_gone_is_a_passing_problem(window):
@@ -485,7 +484,7 @@ def test_a_check_that_failed_for_its_own_reasons_keeps_its_detail(window):
 
     assert text.startswith("The update check could not finish.")
     assert "zypper" not in text
-    assert "zypper is not installed" in window._banner_label.toolTip()
+    assert "zypper is not installed" in window._banner.label.toolTip()
 
 
 def test_nothing_is_offered_when_there_is_no_upgrade_to_run(window):
@@ -502,13 +501,13 @@ def test_the_banner_button_waits_for_the_windows_own_check(window, monkeypatch):
     reads as the app being broken rather than as two of its own jobs meeting.
     """
     _apply(window, packages=_some_packages(43), failed_repos=[("vlc", "VLC")])
-    assert window._banner_btn.isEnabled()
+    assert window._banner.button.isEnabled()
 
     monkeypatch.setattr(
         type(window._privileged), "check_running", property(lambda self: True)
     )
     window._set_busy(True, "")
-    assert not window._banner_btn.isEnabled()
+    assert not window._banner.button.isEnabled()
 
     # A click that was already on its way finds the door shut too.
     window._on_switch_source_back_on("vlc", "VLC")
@@ -519,7 +518,7 @@ def test_the_banner_button_comes_back_when_the_check_ends(window):
     _apply(window, packages=_some_packages(43), failed_repos=[("vlc", "VLC")])
     window._set_busy(True, "")
     window._set_busy(False, "")
-    assert window._banner_btn.isEnabled()
+    assert window._banner.button.isEnabled()
 
 
 def test_several_unreachable_sources_are_counted_and_named(window):
@@ -877,16 +876,16 @@ def _in_a_week() -> str:
 
 def _defer(win):
     """Press "Remind me tomorrow"."""
-    win._banner_btn_alt.click()
+    win._banner.tomorrow.click()
 
 
 def _defer_for_a_week(win):
     """Press "Remind me in a week"."""
-    win._banner_btn_week.click()
+    win._banner.week.click()
 
 
 def _the_remind_buttons_are_showing(win) -> bool:
-    shown = not win._banner_btn_alt.isHidden(), not win._banner_btn_week.isHidden()
+    shown = not win._banner.tomorrow.isHidden(), not win._banner.week.isHidden()
     assert shown[0] == shown[1], "the two buttons appear and disappear together"
     return shown[0]
 
@@ -895,8 +894,8 @@ def test_an_unreachable_source_offers_to_put_it_off(window):
     _apply(window, packages=_some_packages(42), failed_repos=[("vlc", "VLC")])
 
     assert _the_remind_buttons_are_showing(window)
-    assert window._banner_btn_alt.text() == "Remind me tomorrow"
-    assert window._banner_btn_week.text() == "Remind me in a week"
+    assert window._banner.tomorrow.text() == "Remind me tomorrow"
+    assert window._banner.week.text() == "Remind me in a week"
     # The only thing the banner offers now.
     assert _banner_button(window) == ""
 
@@ -934,7 +933,7 @@ def test_the_banner_shrinks_to_one_line_once_it_is_put_off(window):
     _apply(window, packages=_some_packages(42), failed_repos=[("vlc", "VLC")])
     _defer(window)
 
-    text = window._banner_label.text()
+    text = window._banner.label.text()
     # The date is the headline's job; this says which source it was about.
     assert text == 'The software source "VLC" could not be reached.'
     # Nothing left to press: "Check now" is the way back.
@@ -952,7 +951,7 @@ def test_several_sources_are_named_in_the_one_line(window):
     )
     _defer(window)
 
-    assert "2 of your software sources (VLC, Packman)" in window._banner_label.text()
+    assert "2 of your software sources (VLC, Packman)" in window._banner.label.text()
 
 
 def test_checking_now_clears_it(window):
@@ -999,7 +998,7 @@ def test_a_failed_check_is_not_hidden_behind_a_deferral(window):
     )
 
     assert window._headline.text() == "Could not check for updates"
-    assert "using the package system" in window._banner_label.text()
+    assert "using the package system" in window._banner.label.text()
 
 
 # --------------------------------------------------------------------------- #
@@ -1016,13 +1015,13 @@ def test_a_failed_check_keeps_its_message_through_the_render(window, monkeypatch
     window._on_check_finished(False, HELPER_MISSING)
 
     assert _banner_showing(window)
-    assert "The update check could not finish" in window._banner_label.text()
+    assert "The update check could not finish" in window._banner.label.text()
     # A plain reason is said in the banner itself.
-    assert HELPER_MISSING in window._banner_label.text()
+    assert HELPER_MISSING in window._banner.label.text()
 
     # Anything else that re-renders must not take it away either.
     window._render()
-    assert "The update check could not finish" in window._banner_label.text()
+    assert "The update check could not finish" in window._banner.label.text()
 
 
 def test_a_failed_check_in_a_helpers_own_words_keeps_them_out_of_sight(
@@ -1032,8 +1031,8 @@ def test_a_failed_check_in_a_helpers_own_words_keeps_them_out_of_sight(
 
     window._on_check_finished(False, "Traceback: KeyError 'packages'")
 
-    assert "KeyError" not in window._banner_label.text()
-    assert "KeyError" in window._banner_label.toolTip()
+    assert "KeyError" not in window._banner.label.text()
+    assert "KeyError" in window._banner.label.toolTip()
 
 
 def test_a_successful_check_clears_the_last_failure(window, monkeypatch):
@@ -1051,12 +1050,12 @@ def test_a_failed_run_survives_the_recheck_that_follows_it(window, monkeypatch):
     _leave_a_finished_update_on_screen(window)
 
     window._on_run_finished(False, "“Upgrading the system” failed (exit 3).")
-    assert "failed (exit 3)" in window._banner_label.text()
+    assert "failed (exit 3)" in window._banner.label.text()
 
     # The re-check started by _on_run_finished() comes back clean.
     window._on_check_finished(True, "")
     assert _banner_showing(window)
-    assert "failed (exit 3)" in window._banner_label.text()
+    assert "failed (exit 3)" in window._banner.label.text()
 
 
 def test_clearing_the_log_takes_the_run_failure_with_it(window, monkeypatch):
@@ -1097,13 +1096,13 @@ def test_the_lock_wait_counts_our_own_helpers():
 
 
 def test_a_single_other_update_is_not_plural():
-    from tumbleweed_updater.mainwindow import _locked_text, _missing_sources_text
+    from tumbleweed_updater.wording import locked_text, missing_sources_text
 
-    text = _missing_sources_text([("vlc", "VLC")], 1)
+    text = missing_sources_text([("vlc", "VLC")], 1)
     assert "found the update below" in text
     assert "1 updates" not in text
 
-    text = _locked_text(1, "2 hours ago")
+    text = locked_text(1, "2 hours ago")
     assert "The update below was found" in text
     assert "1 updates" not in text
 
@@ -1130,7 +1129,7 @@ def test_a_question_keeps_the_update_button_live(window):
 def test_a_question_is_explained_without_orange(window):
     text = _apply(window, needs_decision=True)
 
-    assert text == f"{NEEDS_A_DECISION} {_PUT_OFF_A_QUESTION}"
+    assert text == f"{NEEDS_A_DECISION} {wording.PUT_OFF_A_QUESTION}"
     # Nothing is wrong with this computer; the way on is the button.
     assert "#f67400" not in window._banner.styleSheet()
 
@@ -1174,8 +1173,8 @@ def test_a_question_offers_both_ways_to_put_it_off(window):
     _apply(window, needs_decision=True)
 
     assert _the_remind_buttons_are_showing(window)
-    assert window._banner_btn_alt.text() == "Remind me tomorrow"
-    assert window._banner_btn_week.text() == "Remind me in a week"
+    assert window._banner.tomorrow.text() == "Remind me tomorrow"
+    assert window._banner.week.text() == "Remind me in a week"
     # Still plain: nothing is wrong with this computer.
     assert "#f67400" not in window._banner.styleSheet()
     # The primary button is the update itself, the way to answer it now.
@@ -1208,7 +1207,7 @@ def test_a_question_that_is_put_off_goes_quiet_but_stays_answerable(window):
     assert seen[-1] == (
         TrayState.IDLE, f"Next reminder on {_in_a_week()}"
     )
-    assert window._banner_label.text() == _DEFERRED_QUESTION
+    assert window._banner.label.text() == wording.DEFERRED_QUESTION
     assert not _the_remind_buttons_are_showing(window)
     assert "#f67400" not in window._banner.styleSheet()
     # Putting it off hides the nagging, not the way to answer.
@@ -1258,8 +1257,8 @@ def test_a_put_off_source_does_not_hide_a_new_question(window):
 
     _apply(window, needs_decision=True)
 
-    assert window._headline.text() == _WAITING_FOR_A_CHOICE
-    assert seen[-1] == (TrayState.UPDATES, _WAITING_FOR_A_CHOICE)
+    assert window._headline.text() == wording.WAITING_FOR_A_CHOICE
+    assert seen[-1] == (TrayState.UPDATES, wording.WAITING_FOR_A_CHOICE)
     assert _the_remind_buttons_are_showing(window)
 
 
@@ -1270,7 +1269,7 @@ def test_a_stuck_check_is_not_hidden_by_a_put_off_question(window):
 
     text = _apply(window, needs_decision=True, failed_repos=[("vlc", "VLC")])
 
-    assert window._headline.text() == _WAITING_FOR_A_CHOICE
+    assert window._headline.text() == wording.WAITING_FOR_A_CHOICE
     assert "You can also press Update now" in text
     assert not _the_remind_buttons_are_showing(window)
 
@@ -1326,12 +1325,12 @@ def test_a_stuck_check_without_a_question_does_not(window):
 def test_times_are_written_out_in_full():
     from datetime import datetime, timezone
 
-    from tumbleweed_updater.mainwindow import _relative_time
+    from tumbleweed_updater.wording import relative_time
 
     now = datetime.now(timezone.utc)
-    assert _relative_time((now - timedelta(minutes=5)).isoformat()) == "5 minutes ago"
-    assert _relative_time((now - timedelta(minutes=65)).isoformat()) == "1 hour ago"
-    assert _relative_time((now - timedelta(hours=49)).isoformat()) == "2 days ago"
+    assert relative_time((now - timedelta(minutes=5)).isoformat()) == "5 minutes ago"
+    assert relative_time((now - timedelta(minutes=65)).isoformat()) == "1 hour ago"
+    assert relative_time((now - timedelta(hours=49)).isoformat()) == "2 days ago"
 
 
 def test_a_failed_check_tells_the_tray_in_plain_words(window):
@@ -1502,8 +1501,8 @@ def test_nothing_to_list_shows_a_quiet_line_instead_of_an_empty_table(window):
 def test_the_question_banner_offers_the_update_that_answers_it(window, monkeypatch):
     _apply(window, needs_decision=True)
     assert _banner_button(window) == "Update now…"
-    assert window._banner_btn.isEnabled()
-    argv = _start_update_from(window, monkeypatch, window._banner_btn)
+    assert window._banner.button.isEnabled()
+    argv = _start_update_from(window, monkeypatch, window._banner.button)
     assert argv is not None and "-y" not in argv
 
 
@@ -1533,12 +1532,24 @@ def test_the_tray_says_up_to_date_in_the_headline_s_words(window):
     _apply(window, packages=[])
 
     assert seen[-1] == (TrayState.IDLE, window._headline.text())
+    # Nothing has been checked yet: no status file, or none with a date in it.
+    assert window._headline.text() == "Not checked for updates yet"
+
+    window._status.generated = "2026-12-01T08:00:00+00:00"
+    window._render()
+    assert seen[-1] == (TrayState.IDLE, window._headline.text())
     assert window._headline.text() == "Your system is up to date"
 
 
 def test_the_menu_lists_snapshots_first_and_quit_last(window):
     texts = [a.text() for a in window._menu_btn.menu().actions() if not a.isSeparator()]
-    assert texts == ["Snapshots…", "Settings…", "About Tumbleweed Updater", "Quit"]
+    assert texts == [
+        "Snapshots…",
+        "Saved update logs",
+        "Settings…",
+        "About Tumbleweed Updater",
+        "Quit",
+    ]
 
 
 # True last: QSettings keeps the first config path it saw for the whole run,
@@ -1673,8 +1684,8 @@ def test_a_firmware_refusal_keeps_the_restart_a_system_update_earned(
 ):
     window.apply_zypper_status(UpdateStatus(zypper=ZypperResult(
         packages=[Package("kernel-default", Action.UPGRADE, "6.19", "6.18", "x86_64")],
-        need_reboot=True,
     )))
+    _zypper_wants_a_restart()
     _with_firmware(window, _gpu(needs_power=True))
     _run_steps(window, monkeypatch)
     offered = []
@@ -1682,6 +1693,11 @@ def test_a_firmware_refusal_keeps_the_restart_a_system_update_earned(
     window._runner.succeeded = {"zypper"}
     window._on_run_finished(False, "The firmware update did not finish.")
     assert offered == [True]
+
+
+def _zypper_wants_a_restart():
+    with open(restart.REBOOT_FLAG, "w"):
+        pass
 
 
 def test_firmware_that_failed_to_install_offers_no_restart(window, monkeypatch):
@@ -1717,7 +1733,7 @@ def test_a_failed_firmware_check_keeps_the_list_it_had(window):
 
 def _counts(win):
     seen = []
-    win.updatesCounted.connect(seen.append)
+    win.updatesCounted.connect(lambda total, _waiting: seen.append(total))
     return seen
 
 
@@ -1769,3 +1785,249 @@ def test_no_re_check_during_an_update_run(window, monkeypatch):
         m.setattr(type(window._runner), "is_running", property(lambda self: True))
         window.refresh_extras()
     assert window.firmware_checks_started == []
+
+
+# --------------------------------------------------------------------------- #
+# What the terminal shows before and after a run, and the copy on disk
+
+
+def _really_run(window, monkeypatch, script):
+    """Press Update now with a shell script in place of zypper."""
+    _ready_to_update(window)
+    monkeypatch.setattr(
+        type(window._runner),
+        "build_queue",
+        lambda self, **_kw: [
+            Step("Updating the system", ["/bin/sh", "-c", script], kind="zypper")
+        ],
+    )
+    window._on_update_clicked()
+
+
+def test_the_introduction_is_still_there_once_the_run_has_started(window, monkeypatch):
+    """The runner used to clear the terminal just after it was written, so
+    nobody ever saw what was about to run. Every other test replaces
+    UpdateRunner.start(), which is how that went unnoticed."""
+    window._terminal.feed(b"FROM THE RUN BEFORE\r\n")
+    _really_run(window, monkeypatch, "echo WORKING")
+    assert _pump_until(lambda: not window._runner.is_running)
+    text = window._terminal.buffer_text()
+    assert text.index("The following will run") < text.index("$ zypper dup")
+    assert text.index("$ zypper dup") < text.index("WORKING")
+    assert "FROM THE RUN BEFORE" not in text
+
+
+def test_an_update_is_logged_to_a_file_that_outlives_clear_log(window, monkeypatch):
+    _really_run(window, monkeypatch, "echo WORKING; exit 3")
+    assert _pump_until(lambda: not window._runner.is_running)
+    window._reset_log_view()
+    assert window._terminal.log is None
+    logs = os.listdir(runlog.log_dir())
+    assert len(logs) == 1
+    with open(os.path.join(runlog.log_dir(), logs[0])) as fh:
+        text = fh.read()
+    assert "The following will run" in text and "WORKING" in text and "exit 3" in text
+
+
+def test_the_logs_menu_item_opens_the_folder_once_there_is_one(window, monkeypatch):
+    opened = []
+    monkeypatch.setattr(
+        "tumbleweed_updater.mainwindow.QDesktopServices.openUrl",
+        lambda url: opened.append(url.toLocalFile()),
+    )
+    window._open_logs()
+    assert opened == []
+    os.makedirs(runlog.log_dir())
+    window._open_logs()
+    assert opened == [runlog.log_dir()]
+
+
+def test_stop_can_be_pressed_only_once(window, monkeypatch):
+    """A second Ctrl-C makes zypper leave at once, wherever it has got to."""
+    monkeypatch.setattr(window._runner, "cancel", lambda: True)
+    window._set_running(True)
+    window._runner_cancel()
+    assert not window._btn_cancel.isEnabled()
+    window._set_running(False)
+
+
+# --------------------------------------------------------------------------- #
+# A restart that is still to come
+
+
+def _checked(window, **zypper):
+    window.apply_zypper_status(
+        UpdateStatus(
+            zypper=ZypperResult(**zypper), generated="2026-12-01T08:00:00+00:00"
+        )
+    )
+
+
+def test_a_waiting_restart_stays_in_the_window_and_the_tray(window):
+    seen = []
+    window.stateChanged.connect(lambda state, tip: seen.append((state, tip)))
+    _zypper_wants_a_restart()
+    _checked(window)
+    assert window._headline.text() == wording.RESTART_TO_FINISH
+    assert seen[-1] == (TrayState.IDLE, wording.RESTART_TO_FINISH)
+    assert wording.RESTART_NEEDED in window._banner.label.text()
+
+    _checked(window, packages=[Package("a", Action.UPGRADE, "2", "1", "x86_64")])
+    assert window._headline.text() == "1 update available"
+    assert seen[-1][1].splitlines() == ["1 update available", wording.RESTART_NEEDED]
+
+
+def test_no_restart_is_suggested_while_an_update_runs(window, monkeypatch):
+    _zypper_wants_a_restart()
+    assert window._restart_needed()
+    with monkeypatch.context() as patch:
+        patch.setattr(type(window._runner), "is_running", property(lambda s: True))
+        assert not window._restart_needed()
+
+
+def test_the_restart_button_asks_first(window, monkeypatch, prefs_restored):
+    _save({"reboot_action": "offer"})
+    _zypper_wants_a_restart()
+    _checked(window)
+    asked, ran = [], []
+    monkeypatch.setattr(dialogs, "ask", lambda *a, **k: asked.append(a) or False)
+    monkeypatch.setattr(
+        "tumbleweed_updater.mainwindow.QProcess.startDetached",
+        lambda *a: ran.append(a),
+    )
+    assert window._banner.button.text() == wording.RESTART_BUTTON
+    window._banner.button.click()
+    assert len(asked) == 1 and ran == []
+
+
+def test_a_run_that_answered_a_question_gets_the_restart_offer(window, monkeypatch):
+    """The dry run listed nothing, so it could not say a restart was needed."""
+    _checked(window, needs_decision=True)
+    offered = []
+    monkeypatch.setattr(window, "_handle_reboot_needed", lambda: offered.append(True))
+    window._runner.succeeded = {"zypper"}
+    window._on_run_finished(True, "All updates completed.")
+    assert offered == []
+    _zypper_wants_a_restart()
+    window._on_run_finished(True, "All updates completed.")
+    assert offered == [True]
+
+
+def test_firmware_s_restart_is_remembered_until_the_computer_starts_again(
+    window, monkeypatch
+):
+    _with_firmware(window, _gpu(needs_reboot=True))
+    _run_steps(window, monkeypatch)
+    monkeypatch.setattr(window, "_handle_reboot_needed", lambda: None)
+    window._runner.succeeded = {"firmware"}
+    window._on_run_finished(True, "All updates completed.")
+    assert window._restart_needed()
+    monkeypatch.setattr(restart, "boot_id", lambda: "the next start")
+    assert not window._restart_needed()
+
+
+# --------------------------------------------------------------------------- #
+# A Flatpak check that failed is not "no Flatpak updates"
+
+
+_REF = FlatpakRef("org.kde.kate", "26.1", "flathub", "system")
+_NO_NETWORK = FlatpakResult(error="Unable to load summary", failed=("system",))
+
+
+def test_a_failed_flatpak_check_keeps_the_list_and_says_so(window):
+    _checked(window)
+    window._on_flatpak_result(FlatpakResult(refs=[_REF]))
+    window._on_flatpak_result(_NO_NETWORK)
+    assert window._status.flatpak.refs == [_REF]
+    assert wording.FLATPAK_NOT_CHECKED in window._banner.label.text()
+    assert "Unable to load summary" in window._banner.label.toolTip()
+    assert window._banner.week.isHidden()
+
+
+def test_a_failed_flatpak_check_is_not_called_up_to_date(window, prefs_restored):
+    _checked(window)
+    window._on_flatpak_result(_NO_NETWORK)
+    assert window._headline.text() == wording.PARTLY_CHECKED
+    # Not worth a word to someone who switched Flatpak off.
+    _save({"include_flatpak": False})
+    window._render()
+    assert window._headline.text() == wording.UP_TO_DATE
+    assert window._banner.isHidden()
+
+
+def test_installed_flatpak_updates_are_not_kept_by_a_failed_check(window, monkeypatch):
+    window._on_flatpak_result(FlatpakResult(refs=[_REF]))
+    window._runner.succeeded = {"flatpak-system"}
+    window._on_run_finished(True, "All updates completed.")
+    window._on_flatpak_result(_NO_NETWORK)
+    assert window._status.flatpak.refs == []
+
+
+# --------------------------------------------------------------------------- #
+# The list answers for the options the update will really use
+
+
+def test_the_check_is_made_with_the_update_s_own_options(window, prefs_restored):
+    _save({"dup_allow_vendor_change": True, "zypper_dup_args": "--no-recommends"})
+    window._start_check(clear_deferral=False)
+    assert window._privileged.last_solver_args == [
+        "--allow-vendor-change",
+        "--no-recommends",
+    ]
+
+
+def test_a_list_made_with_other_options_is_checked_again_once(window, prefs_restored):
+    """The scheduled check cannot read the user's settings."""
+    checks = window._privileged
+    _checked(window)
+    assert checks.checks_started == 0
+    _save({"dup_allow_vendor_change": True})
+    _checked(window)
+    assert checks.checks_started == 1
+    _checked(window)  # the same list again: the second check did not help
+    assert checks.checks_started == 1
+
+
+def test_no_check_is_started_for_someone_who_is_not_at_the_screen(
+    window, monkeypatch, prefs_restored
+):
+    """It would bring up a password window on another person's session."""
+    monkeypatch.setattr("tumbleweed_updater.mainwindow.session_is_active", lambda: False)
+    _save({"dup_allow_vendor_change": True})
+    _checked(window)
+    assert window._privileged.checks_started == 0
+
+
+def test_a_failed_check_reports_no_count(window, prefs_restored):
+    """It would look like no updates, and the next check like new ones."""
+    _save({"include_firmware": False})
+    seen = _counts(window)
+    _checked(window, error="zypper is not installed")
+    window._on_flatpak_result(FlatpakResult())
+    assert seen == []
+
+
+def test_a_question_is_reported_unless_it_was_put_off(window, prefs_restored):
+    _save({"include_firmware": False})
+    seen = []
+    window.updatesCounted.connect(lambda *a: seen.append(a))
+    window._on_flatpak_result(FlatpakResult())
+    _checked(window, needs_decision=True)
+    assert seen[-1] == (0, True)
+    window._banner.tomorrow.click()
+    _checked(window, needs_decision=True)
+    assert seen[-1] == (0, False)
+
+
+def test_the_list_stays_where_it_was_scrolled_to(window, app):
+    packages = [
+        Package(f"package-{n}", Action.UPGRADE, "2", "1", "x86_64") for n in range(200)
+    ]
+    window.show()
+    _checked(window, packages=packages)
+    app.processEvents()
+    bar = window._tree.verticalScrollBar()
+    bar.setValue(80)
+    window._on_flatpak_result(FlatpakResult())
+    app.processEvents()
+    assert bar.value() == 80

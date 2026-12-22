@@ -45,15 +45,15 @@ def world(monkeypatch):
 
     monkeypatch.setattr(mirrorspeed, "run_speed_test", speed_test)
 
-    def run_teed(argv):
+    def run_zypper(argv):
         state["calls"].append((argv, helper.os.environ.get("ZYPP_CONF")))
-        return state["refresh"].pop(0)
+        return (state["dup"], "") if "dup" in argv else state["refresh"].pop(0)
 
     def run(argv):
         state["calls"].append((argv, helper.os.environ.get("ZYPP_CONF")))
-        return state["dup"] if "dup" in argv else 0
+        return 0
 
-    monkeypatch.setattr(helper, "_run_teed", run_teed)
+    monkeypatch.setattr(helper, "_run_zypper", run_zypper)
     monkeypatch.setattr(helper, "_run", run)
     return state
 

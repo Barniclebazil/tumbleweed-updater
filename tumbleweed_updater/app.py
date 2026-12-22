@@ -12,7 +12,7 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
 from . import APP_ID, APP_NAME, __version__
-from . import autostart, dialogs
+from . import autostart, dialogs, wording
 from .icons import window_icon
 from .mainwindow import MainWindow
 from .paths import STATUS_DIR, STATUS_FILE, installed_version
@@ -40,12 +40,17 @@ def _should_notify(
     total: int,
     last_total: int,
     deferred,
+    waiting: bool = False,
+    was_waiting: bool = False,
 ) -> bool:
-    """Whether to pop "N update(s) available" on the desktop.
+    """Whether to pop a notification on the desktop.
 
-    Only when the count has actually changed, and never for the first status
-    the app sees (*last_total* < 0), which would otherwise fire a notification
-    every launch for updates the user already knows about.
+    Only for something new: more updates than last time, or updates that have
+    started *waiting* for the user to answer a question (the list is empty
+    then, so the count says nothing). Fewer updates than last time means some
+    were installed elsewhere. Never for the first count the app sees
+    (*last_total* < 0), which would otherwise fire a notification every launch
+    for updates the user already knows about.
 
     *deferred* is the day the user put the check off until, or None. While one
     is in force this stays quiet: a tray icon that has gone back to idle and a
@@ -53,13 +58,9 @@ def _should_notify(
     """
     if deferred is not None:
         return False
-    return (
-        notify
-        and notify_on_updates
-        and total > 0
-        and total != last_total
-        and last_total >= 0
-    )
+    if not (notify and notify_on_updates) or last_total < 0:
+        return False
+    return total > last_total or (waiting and not was_waiting)
 
 
 def _socket_path() -> str:
@@ -171,6 +172,7 @@ class Application:
             self.tray.show()
 
         self._last_total = -1
+        self._was_waiting = False
         self._update_notified = False
         self._watcher = QFileSystemWatcher(self.qt)
         self._install_watch()
@@ -254,7 +256,7 @@ class Application:
         self.window.refresh_extras()
         self._check_for_update()
 
-    def _on_updates_counted(self, total: int) -> None:
+    def _on_updates_counted(self, total: int, waiting: bool = False) -> None:
         """Notify from the whole count, once every part of a check is back.
 
         Not from the status file alone, which carries only the system's
@@ -263,22 +265,31 @@ class Application:
         so updates the user already knew about do not pop up at every login.
         The window applies the status before it counts, so a deferral the
         check has just ended is already gone when it is read here.
+
+        While a deferral is in force nothing counts as already seen, so the
+        first count after it ends is the reminder the user asked for.
         """
+        deferred = self.settings.deferred_until()
         if _should_notify(
             notify=True,
             notify_on_updates=self.settings.load().notify_on_updates,
             total=total,
             last_total=self._last_total,
-            deferred=self.settings.deferred_until(),
+            deferred=deferred,
+            waiting=waiting,
+            was_waiting=self._was_waiting,
         ):
             self.tray.showMessage(
                 APP_NAME,
                 # No full stop, so it reads exactly as the window's headline.
-                f"{total} update{'' if total == 1 else 's'} available",
+                wording.updates_available(total)
+                if total
+                else wording.WAITING_FOR_A_CHOICE,
                 QSystemTrayIcon.Information,
                 8000,
             )
-        self._last_total = total
+        self._last_total = 0 if deferred is not None else total
+        self._was_waiting = waiting and deferred is None
 
     def _check_for_update(self) -> None:
         if self._update_notified:
@@ -309,30 +320,37 @@ class Application:
         self.qt.setWindowIcon(window_icon(style))
         self.window.reload_icon()
 
-    def _confirm_abort(self, question: str, yes: str) -> bool:
+    def _confirm_leaving(self, act: str, yes: str) -> bool:
+        """Ask before *act* ("quit") takes the terminal from a running update.
+
+        The system update carries on without the app (helper/run-update). The
+        other steps are not known to, so nothing is promised for them.
+        """
+        if not self.window.runner_active:
+            return True
+        if self.window.run_outlives_the_app:
+            what = (
+                "The system update carries on without this window, but it stops "
+                "if it needs an answer from you. Any Flatpak or firmware "
+                "updates after it will not start."
+            )
+        else:
+            what = "It may not finish, and you would need to start it again."
         return dialogs.ask(
-            self.window, "Update in progress", question, yes, "Keep running"
+            self.window,
+            "Update in progress",
+            f"An update is still running. {what} {act} anyway?",
+            yes,
+            "Keep the app open",
         )
 
     def _quit(self) -> None:
-        if self.window.runner_active and not self._confirm_abort(
-            "An update is still running. Quitting now stops it part way "
-            "through, which can leave some packages updated and others not. "
-            "Quit anyway?",
-            "Quit and stop the update",
-        ):
-            return
-        self.qt.quit()
+        if self._confirm_leaving("Quit", "Quit"):
+            self.qt.quit()
 
     def restart(self) -> None:
-        # Re-executing tears down the terminal's PTY, which SIGHUPs whatever is
-        # attached to it - including a zypper transaction in flight.
-        if self.window.runner_active and not self._confirm_abort(
-            "An update is still running. Restarting the app now stops it part "
-            "way through, which can leave some packages updated and others "
-            "not. Restart anyway?",
-            "Restart and stop the update",
-        ):
+        # Re-executing takes the terminal away from whatever is running in it.
+        if not self._confirm_leaving("Restart the app", "Restart the app"):
             return
         # Release the single-instance socket before re-executing in place, so
         # the fresh process doesn't mistake the (about to vanish) old one for

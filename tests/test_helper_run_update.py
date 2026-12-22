@@ -24,7 +24,7 @@ def ran(monkeypatch):
     def forbidden(*_a, **_k):
         raise AssertionError("not for Flatpak mode")
 
-    monkeypatch.setattr(helper_run_update, "_run_teed", forbidden)
+    monkeypatch.setattr(helper_run_update, "_run_zypper", forbidden)
     monkeypatch.setattr(helper_run_update.packagekit, "lock_holder", forbidden)
     monkeypatch.setattr(helper_run_update.packagekit, "wait_for_lock", forbidden)
     # main() writes to os.environ directly; give it a copy to scribble on.

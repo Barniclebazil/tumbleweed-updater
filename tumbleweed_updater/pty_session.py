@@ -81,6 +81,9 @@ class PtySession(QObject):
             # be multi-threaded (Qt thread pool), so anything touching a lock
             # here could deadlock.
             try:
+                # An app started from a script's background job has Ctrl-C
+                # ignored, and a child inherits that: Stop did nothing.
+                signal.signal(signal.SIGINT, signal.SIG_DFL)
                 if cwd:
                     os.chdir(cwd)
                 _set_winsize(pty.STDIN_FILENO, rows, cols)

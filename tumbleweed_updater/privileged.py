@@ -23,6 +23,9 @@ zypper.
 
 from __future__ import annotations
 
+import os
+import subprocess
+
 from PySide6.QtCore import QObject, QProcess, Signal
 
 from . import intervals, repos
@@ -131,6 +134,25 @@ def _explain_exit(code: int, stderr: str) -> str:
     return HELPER_FAILED
 
 
+def session_is_active() -> bool:
+    """Whether this user is the one at the screen.
+
+    The check needs no password, but only for that user. Another one's would
+    bring up a password window, so a check nobody asked for is not started
+    then. Not knowing counts as yes: that is the ordinary case.
+    """
+    try:
+        proc = subprocess.run(
+            ["loginctl", "show-user", str(os.getuid()), "--property=State", "--value"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return proc.returncode != 0 or proc.stdout.strip() == "active"
+
+
 class PrivilegedRunner(QObject):
     checkFinished = Signal(bool, str)  # ok, message
     intervalFinished = Signal(bool, str)
@@ -156,20 +178,23 @@ class PrivilegedRunner(QObject):
     def repos_running(self) -> bool:
         return self._repos_proc is not None
 
-    def run_check(self, allow_slow_mirrors: bool = False) -> bool:
+    def run_check(
+        self, allow_slow_mirrors: bool = False, solver_args: list[str] | None = None
+    ) -> bool:
         """Start a check. False if one is already in flight.
 
-        The helper takes exactly one optional option, ``--allow-slow-mirrors``,
-        which stops it moving on from slow download servers. The scheduled
-        check runs with none and so always skips them: a timer running as root
-        cannot read this user's preferences. Waiting for the package lock is
+        ``--allow-slow-mirrors`` stops the helper moving on from slow download
+        servers, and *solver_args* (dupargs.solver_args) make the list the one
+        this user's update would install. The scheduled check runs with
+        neither: a timer running as root cannot read anyone's preferences. Waiting for the package lock is
         always done, and is not an option.
         """
         if self._check_proc is not None:
             return False
         self._check_proc = self._spawn(
             [resolve_helper(HELPER_CHECK)]
-            + ([ALLOW_SLOW_MIRRORS] if allow_slow_mirrors else []),
+            + ([ALLOW_SLOW_MIRRORS] if allow_slow_mirrors else [])
+            + (solver_args or []),
             lambda ok, msg: self._done("_check_proc", self.checkFinished, ok, msg),
         )
         return True

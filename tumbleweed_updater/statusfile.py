@@ -32,6 +32,9 @@ def to_dict(status: UpdateStatus) -> dict:
         "generated": status.generated
         or datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "snapshots_ok": status.snapshots_ok,
+        # Added after SCHEMA 1 and read back with .get: an older file reads as
+        # "no options", which is what it was made with.
+        "solver_args": list(status.solver_args),
         "zypper": {
             "error": status.zypper.error,
             # Added after SCHEMA 1 shipped. from_dict() reads it with .get, so
@@ -119,6 +122,7 @@ def from_dict(data: dict) -> UpdateStatus:
         flatpak=fres,
         generated=data.get("generated", ""),
         snapshots_ok=bool(data.get("snapshots_ok", True)),
+        solver_args=[str(a) for a in data.get("solver_args") or []],
     )
 
 

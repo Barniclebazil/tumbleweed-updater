@@ -130,6 +130,11 @@ def human_bytes(n: int) -> str:
 class FlatpakResult:
     refs: list[FlatpakRef] = field(default_factory=list)
     error: str | None = None
+    # The installations ("system", "user") that could not be checked. Their
+    # updates are unknown, which is not the same as there being none.
+    failed: tuple[str, ...] = ()
+    # False when Flatpak is not installed: nothing to check, and no error.
+    available: bool = True
 
     @property
     def count(self) -> int:
@@ -179,6 +184,10 @@ class UpdateStatus:
     firmware: FirmwareResult = field(default_factory=FirmwareResult)
     generated: str = ""
     snapshots_ok: bool = True
+    # The options the list was worked out with (dupargs.solver_args). The
+    # scheduled check cannot read this user's settings and uses none, so the
+    # window compares these with its own and checks again if they differ.
+    solver_args: list[str] = field(default_factory=list)
 
     @property
     def total(self) -> int:
@@ -300,8 +309,10 @@ def parse_zypper_dup_xml(xml_text: str) -> ZypperResult:
 ZYPPER_EXIT_ZYPP_LOCKED = 7
 
 
-def check_zypper(timeout: int = 120) -> ZypperResult:
-    """Run a dry-run dup against already-refreshed metadata."""
+def check_zypper(solver_args: list[str] | None = None, timeout: int = 120) -> ZypperResult:
+    """Run a dry-run dup against already-refreshed metadata.
+
+    *solver_args* come from dupargs.SOLVER_FLAGS and nowhere else."""
     try:
         proc = subprocess.run(
             [
@@ -312,6 +323,7 @@ def check_zypper(timeout: int = 120) -> ZypperResult:
                 "dup",
                 "--dry-run",
                 "--details",
+                *(solver_args or []),
             ],
             capture_output=True,
             text=True,
@@ -369,10 +381,19 @@ def parse_flatpak_updates(text: str, installation: str) -> list[FlatpakRef]:
 
 
 def check_flatpak(timeout: int = 60) -> FlatpakResult:
+    """What Flatpak has updates for, system-wide and for this user.
+
+    A computer with no per-user installation answers with nothing and exits 0,
+    and so does one with no remotes. With no network, a remote that is needed
+    exits 1 ("Unable to load summary from remote"). All measured on Flatpak
+    1.18.6. So a non-zero exit is always a check that did not happen.
+    """
     result = FlatpakResult()
     columns = "--columns=application,version,branch,origin"
-    scopes = [("system", ["flatpak"]), ("user", ["flatpak", "--user"])]
-    found_any_binary = False
+    scopes = [
+        ("system", ["flatpak", "--system"]),
+        ("user", ["flatpak", "--user"]),
+    ]
     for installation, base in scopes:
         try:
             proc = subprocess.run(
@@ -382,18 +403,19 @@ def check_flatpak(timeout: int = 60) -> FlatpakResult:
                 timeout=timeout,
             )
         except FileNotFoundError:
-            result.error = "flatpak is not installed"
-            return result
+            return FlatpakResult(available=False)
         except subprocess.TimeoutExpired:
             result.error = "flatpak timed out"
-            return result
-        found_any_binary = True
+            result.failed += (installation,)
+            continue
         if proc.returncode != 0:
-            # A missing user installation is not an error worth surfacing.
+            detail = (proc.stderr or "").strip().splitlines()
+            result.error = (
+                detail[-1] if detail else f"flatpak exited {proc.returncode}"
+            )
+            result.failed += (installation,)
             continue
         result.refs.extend(parse_flatpak_updates(proc.stdout, installation))
-    if not found_any_binary:
-        result.error = "flatpak is not installed"
     return result
 
 

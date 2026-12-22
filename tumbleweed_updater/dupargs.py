@@ -29,6 +29,18 @@ FLAGS = frozenset(
     }
 )
 
+# The ones that change which packages zypper picks. helper/check takes these as
+# well, so the list in the window is the update that would really run. A dry
+# run changes nothing, which is why a check without a password may have them.
+SOLVER_FLAGS = frozenset(
+    {
+        "--allow-vendor-change",
+        "--no-allow-vendor-change",
+        "--recommends",
+        "--no-recommends",
+    }
+)
+
 # Options that take a value, mapped to the values they may take. Anything that
 # takes a free-form path, URI or repository is deliberately absent.
 VALUED = {
@@ -64,6 +76,11 @@ def unknown_args(tokens: list[str]) -> list[str]:
     if expect is not None:
         rejected.append("(missing value)")
     return rejected
+
+
+def solver_args(tokens: list[str]) -> list[str]:
+    """Those of *tokens* that change which packages are picked, each once."""
+    return [t for t in dict.fromkeys(tokens) if t in SOLVER_FLAGS]
 
 
 def is_allowed(tokens: list[str]) -> bool:

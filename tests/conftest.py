@@ -35,3 +35,18 @@ def _no_real_fwupdmgr(request, monkeypatch):
     monkeypatch.setattr(
         sources, "check_firmware", lambda: sources.FirmwareResult(available=False)
     )
+
+
+@pytest.fixture(autouse=True)
+def _nothing_left_on_this_computer(tmp_path, monkeypatch):
+    """Keep tests away from what the app and its helpers leave on disk: the
+    remembered speed test, the saved update logs, and zypper's mark for a
+    waiting restart, which may well be there on the machine running the tests.
+    A test that wants the mark creates restart.REBOOT_FLAG."""
+    from tumbleweed_updater import mainwindow, mirrorspeed, restart
+
+    monkeypatch.setattr(mirrorspeed, "RESULT_FILE", str(tmp_path / "speed.json"))
+    monkeypatch.setattr(mirrorspeed, "network_id", lambda: "test-network")
+    monkeypatch.setattr(restart, "REBOOT_FLAG", str(tmp_path / "reboot-needed"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(mainwindow, "session_is_active", lambda: True)

@@ -218,3 +218,43 @@ def test_an_ordinary_prompt_alongside_a_summary_is_not_an_error():
 
     assert result.error is None
     assert [p.name for p in result.packages] == ["bash"]
+
+
+class _Answer:
+    def __init__(self, returncode=0, stdout="", stderr=""):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+
+
+def _flatpak(monkeypatch, system, user):
+    def run(argv, **_kw):
+        answer = system if "--system" in argv else user
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(sources.subprocess, "run", run)
+    return sources.check_flatpak()
+
+
+def test_flatpak_with_no_network_is_a_check_that_failed(monkeypatch):
+    """Measured on Flatpak 1.18.6. It used to be read as nothing to update."""
+    offline = _Answer(1, stderr="error: Unable to load summary from remote flathub")
+    result = _flatpak(monkeypatch, offline, _Answer())
+    assert result.failed == ("system",)
+    assert "Unable to load summary" in result.error
+
+
+def test_flatpak_with_nothing_to_update_did_not_fail(monkeypatch):
+    result = _flatpak(monkeypatch, _Answer(), _Answer())
+    assert (result.refs, result.failed, result.error) == ([], (), None)
+
+
+def test_no_flatpak_is_not_a_failure(monkeypatch):
+    result = _flatpak(monkeypatch, FileNotFoundError(), FileNotFoundError())
+    assert not result.available and not result.failed and result.error is None
+
+
+def test_a_flatpak_check_that_never_ends_is_a_failure(monkeypatch):
+    slow = sources.subprocess.TimeoutExpired("flatpak", 60)
+    result = _flatpak(monkeypatch, slow, _Answer())
+    assert result.failed == ("system",)

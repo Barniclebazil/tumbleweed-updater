@@ -86,6 +86,40 @@ class _Screen(pyte.Screen):
             self.scrollback.append(dict(self.buffer[top]))
         super().index()
 
+    def resize(self, lines: int | None = None, columns: int | None = None) -> None:
+        """Resize without losing text when the screen gets shorter.
+
+        pyte drops the surplus lines from the top, even when the bottom of
+        the screen is empty. The window makes the terminal shorter after every
+        run, when the package list comes back, so that lost the lines around
+        a failure. Empty lines go from the bottom first, and only what still
+        does not fit moves up into the scrollback.
+        """
+        lines = lines or self.lines
+        if lines < self.lines:
+            used = max(
+                (
+                    y
+                    for y, row in self.buffer.items()
+                    if any(ch.data.strip() for ch in row.values())
+                ),
+                default=0,
+            )
+            surplus = max(0, max(used, self.cursor.y) + 1 - lines)
+            for y in range(surplus):
+                self.scrollback.append(dict(self.buffer[y]))
+            rows = {
+                y - surplus: row for y, row in self.buffer.items() if y >= surplus
+            }
+            self.buffer.clear()
+            self.buffer.update(rows)
+            self.cursor.y -= surplus
+            # Set here, so that pyte sees nothing left to drop.
+            self.lines = lines
+            self.set_margins()
+            self.dirty.update(range(lines))
+        super().resize(lines, columns)
+
 
 class TerminalWidget(QAbstractScrollArea):
     keyForwarded = Signal()
@@ -112,6 +146,9 @@ class TerminalWidget(QAbstractScrollArea):
         self._screen = _Screen(self._cols, self._rows)
         self._stream = pyte.ByteStream(self._screen)
         self._session = None
+        # Where everything shown is also written while an update runs
+        # (runlog.RunLog), or None.
+        self.log = None
 
         self._sel_anchor: tuple[int, int] | None = None
         self._sel_head: tuple[int, int] | None = None
@@ -177,6 +214,8 @@ class TerminalWidget(QAbstractScrollArea):
 
     def feed(self, data: bytes) -> None:
         follow = self.verticalScrollBar().value() == self.verticalScrollBar().maximum()
+        if self.log is not None:
+            self.log.feed(data)
         try:
             self._stream.feed(data)
         except Exception:

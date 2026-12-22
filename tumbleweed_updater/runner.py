@@ -37,6 +37,15 @@ from .progress import Phase, ZypperProgress, describe, finishing_permille
 from .pty_session import PtySession
 
 
+# How a step that was interrupted says so: zypper's own code for "stopped by a
+# signal" (measured on 1.14.101: Ctrl-C at a question and while downloading),
+# and the shell's code for Ctrl-C, which helper/run-update uses.
+_STOPPED_EXITS = (105, 130)
+
+# The progress row once Stop has been pressed.
+STOPPING = "Stopping the update. Packages already being installed finish first."
+
+
 @dataclass
 class Step:
     label: str
@@ -102,6 +111,7 @@ class UpdateRunner(QObject):
         # package it is on, and the bar must not carry on as if nothing
         # happened.
         self._cancelling = False
+        self._dropped_steps = False  # Stop was pressed with steps still to come
         self._last_progress: tuple[str, int, int] | None = None
         # After the zypper step's last package, while its scripts, snapshot
         # and clean-up run, this moves the bar on by the clock
@@ -119,6 +129,20 @@ class UpdateRunner(QObject):
     def can_stop(self) -> bool:
         """Whether Stop may be offered for the step running now."""
         return self._step is None or self._step.can_stop
+
+    @property
+    def is_stopping(self) -> bool:
+        """Whether Stop has been pressed and the step has not ended yet."""
+        return self._running and self._cancelling
+
+    @property
+    def outlives_the_app(self) -> bool:
+        """Whether the running step carries on if the app goes away.
+
+        Measured for the zypper step only (helper/run-update): it finishes
+        what it is installing, or stops if it needs an answer.
+        """
+        return self._running and self._step is not None and self._step.kind == "zypper"
 
     def build_queue(
         self,
@@ -215,7 +239,9 @@ class UpdateRunner(QObject):
         self._cancelling = False
         self._last_progress = None
         self._stop_creeping()
-        self._terminal.reset()
+        # The terminal is the caller's to clear, before it writes the
+        # introduction to the run. Clearing it here wiped that introduction
+        # before anyone could read it.
         self._next()
 
     def cancel(self) -> bool:
@@ -224,11 +250,18 @@ class UpdateRunner(QObject):
         Ctrl-C first, because the zypper step runs as root through pkexec and a
         signal from this process would be refused; SIGTERM is only a fallback
         for the per-user Flatpak step, which runs as us.
+
+        Once only: zypper takes a second Ctrl-C to mean "leave at once",
+        wherever it has got to. Anyone who wants that can still press Ctrl-C
+        in the terminal.
         """
         if self._session is None or not self._session.is_running:
             return False
         if not self.can_stop:
             return False
+        if self._cancelling:
+            return True
+        self._dropped_steps = bool(self._queue)
         self._queue.clear()  # stop at the current step, whatever it answers
         asked = self._session.interrupt() or self._session.terminate()
         if asked:
@@ -272,7 +305,7 @@ class UpdateRunner(QObject):
 
     def _emit_progress(self) -> None:
         if self._cancelling:
-            update = ("Stopping the update", 0, 0)
+            update = (STOPPING, 0, 0)
         elif self._step is None:
             return
         else:
@@ -312,6 +345,15 @@ class UpdateRunner(QObject):
         if code in (0, 102, 103):
             self.succeeded.add(step.kind)
             self._terminal.append_notice("\x1b[1;32m*** done ***\x1b[0m")
+            if self._cancelling:
+                # Too far along to stop. "All updates completed" would be
+                # untrue if Stop dropped the steps after it.
+                self._running = False
+                message = f"{step.what} was too far along to stop, so it finished."
+                if self._dropped_steps:
+                    message += " The updates after it did not run."
+                self.finished.emit(True, message)
+                return
             self._next()
             return
         # A Stop still stops the run, whatever exit code the step chose on
@@ -330,11 +372,13 @@ class UpdateRunner(QObject):
         self._failed_label = step.label
         # The terminal keeps the exit code as the record of what happened; the
         # message goes to the window's banner, so it is plain words.
-        if code < 0:
-            record = f"“{step.label}” was cancelled."
+        if code < 0 or self._cancelling or code in _STOPPED_EXITS:
+            record = f"“{step.label}” was stopped" + (
+                f" (exit {code})." if code > 0 else "."
+            )
             reason = (
-                f"{step.what} was cancelled. The terminal below shows how far "
-                "it got."
+                f"{step.what} was stopped. The terminal below shows how far "
+                "it got. Press Update now when you want to install the rest."
             )
         else:
             record = f"“{step.label}” failed (exit {code})."
