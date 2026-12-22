@@ -2,9 +2,9 @@
 """Interactive openSUSE Tumbleweed system upgrade.
 
 Invoked as root through pkexec by Tumbleweed Updater, attached to the GUI's
-embedded terminal so the user answers zypper's prompts directly. The child
-processes inherit this process's terminal, which is what keeps zypper
-interactive and coloured.
+embedded terminal so the user answers zypper's prompts directly. zypper gets a
+terminal of its own, relayed to that one (_run_zypper() says why); flatpak and
+fwupdmgr inherit this process's.
 
 Usage: run-update [--cleanup] [zypper dup options...]
        run-update --flatpak [--cleanup] [-y]
@@ -62,7 +62,9 @@ Stopping, and losing the app. This script never kills what it started. Ctrl-C
 safe point; this script waits for it and starts nothing more. If the
 app goes away, its terminal goes with it: the hang-up is ignored, here and in
 everything started from here, so an install under way finishes. A question
-nobody can answer any more ends zypper with nothing installed.
+nobody can answer any more ends zypper with nothing installed, and Flatpak
+takes it as "no". fwupdmgr would take it as "yes", so it is ended instead: see
+_run_firmware().
 """
 
 from __future__ import annotations
@@ -122,10 +124,13 @@ class _Stopped(SystemExit):
 
 
 # Whether a stop has been asked for, whether a command is running that has to
-# be waited for before it can be obeyed, and the zypper to pass a Ctrl-C to.
+# be waited for before it can be obeyed, and the zypper (or fwupdmgr) to pass a
+# Ctrl-C to.
 _stop_asked = False
 _busy = False
 _zypper: subprocess.Popen | None = None
+# A Ctrl-C that came while zypper was being started, still to be passed on.
+_ctrl_c_waiting = False
 
 
 def _on_stop(signum, _frame) -> None:
@@ -138,12 +143,15 @@ def _on_stop(signum, _frame) -> None:
     passed on, since a shutdown sends every process its own. With nothing
     running, waiting for the package lock say, it leaves at once.
     """
-    global _stop_asked
+    global _stop_asked, _ctrl_c_waiting
     _stop_asked = True
     if not _busy:
         raise _Stopped()
-    if signum == signal.SIGINT and _zypper is not None and _zypper.poll() is None:
-        _zypper.send_signal(signal.SIGINT)
+    if signum == signal.SIGINT:
+        if _zypper is None:
+            _ctrl_c_waiting = True
+        elif _zypper.poll() is None:
+            _zypper.send_signal(signal.SIGINT)
 
 
 def _app_gone() -> bool:
@@ -232,14 +240,32 @@ def _run_zypper(argv: list[str]) -> tuple[int, str]:
     way finishes (the hang-up is ignored, see the end of this file), and a
     question ends zypper with nothing installed, both measured.
     """
-    global _busy, _zypper
+    return _relay(argv)
+
+
+def _run_firmware(argv: list[str]) -> int:
+    """Run fwupdmgr on a terminal of its own, and end it if the app goes.
+
+    When its input closes, fwupdmgr takes the default answer
+    (fu_console_input_bool() in fwupd 2.1.10). Left waiting at "Perform
+    operation? [Y|n]" by an app that quit, it would go on to install the
+    firmware. So it is killed before its terminal closes. A hang-up would not
+    do: the kernel sends that to the session's leader, which is this script.
+    An install already under way is the fwupd daemon's, and carries on.
+    """
+    return _relay(argv, end_with_app=True)[0]
+
+
+def _relay(argv: list[str], *, end_with_app: bool = False) -> tuple[int, str]:
+    """Run *argv* on a new terminal, passing keys in and output out."""
+    global _busy, _zypper, _ctrl_c_waiting
     captured = bytearray()
     master, slave = pty.openpty()
     keys, screen = sys.__stdin__.fileno(), sys.__stdout__.fileno()
     _copy_window_size(screen, slave)
 
     def own_terminal() -> None:
-        # In the child, after setsid(): makes this /dev/tty for zypper.
+        # In the child, after setsid(): makes this its /dev/tty.
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
     _busy = True
@@ -257,6 +283,9 @@ def _run_zypper(argv: list[str]) -> tuple[int, str]:
         os.close(master)
         os.close(slave)
         return 127, ""
+    if _ctrl_c_waiting:
+        _ctrl_c_waiting = False
+        proc.send_signal(signal.SIGINT)
     # The parent's copy has to go, or the master never sees the end.
     os.close(slave)
 
@@ -265,9 +294,16 @@ def _run_zypper(argv: list[str]) -> tuple[int, str]:
         signal.SIGWINCH, lambda *_: _copy_window_size(screen, master)
     )
     watched = [master, keys]
+    app_gone = False
     try:
         while True:
-            ready, _, _ = select.select(watched, [], [])
+            # The end of zypper is the end, even if something it started (a
+            # service, say) still holds its terminal open: what is left in the
+            # terminal is read, and then this stops.
+            ended = proc.poll() is not None
+            ready, _, _ = select.select(watched, [], [], 0 if ended else 0.5)
+            if ended and master not in ready:
+                break
             if keys in ready:
                 try:
                     typed = os.read(keys, 4096)
@@ -278,7 +314,8 @@ def _run_zypper(argv: list[str]) -> tuple[int, str]:
                 elif before is None:
                     watched.remove(keys)  # a test, or input from a file
                 else:
-                    break  # the app has gone
+                    app_gone = True
+                    break
             if master in ready:
                 try:
                     chunk = os.read(master, 65536)
@@ -292,8 +329,11 @@ def _run_zypper(argv: list[str]) -> tuple[int, str]:
                 try:
                     _write_all(screen, chunk)
                 except OSError:
-                    break  # the app has gone
+                    app_gone = True
+                    break
     finally:
+        if app_gone and end_with_app:
+            proc.kill()
         os.close(master)
         rc = proc.wait()
         _zypper = None
@@ -350,14 +390,14 @@ def _stopped_by(missing: list[str]) -> str:
     """
     if len(missing) == 1:
         return (
-            f"The upgrade stopped. {missing[0]} couldn't be reached, and "
+            f"The update stopped. {missing[0]} could not be reached, and "
             "there are no longer enough details about it on this computer to "
             f"go ahead without it. If {missing[0]} stays unreachable it needs "
             "replacing or removing in YaST → Software Repositories."
         )
     names = ", ".join(missing)
     return (
-        f"The upgrade stopped. These couldn't be reached: {names}. There "
+        f"The update stopped. These could not be reached: {names}. There "
         "are no longer enough details about them on this computer to go ahead "
         "without them. If they stay unreachable they need replacing or "
         "removing in YaST → Software Repositories."
@@ -478,11 +518,9 @@ def _firmware(args: list[str]) -> int:
         )
         return 2
     _heading(" ".join(FWUPDMGR_UPDATE))
-    try:
-        rc = _run(FWUPDMGR_UPDATE)
-    except FileNotFoundError:
+    rc = _run_firmware(FWUPDMGR_UPDATE)
+    if rc == 127:
         sys.stderr.write("run-update: fwupdmgr is not installed\n")
-        return 127
     return 0 if rc == _FWUPD_NOTHING_TO_DO else rc
 
 
@@ -528,18 +566,19 @@ def main() -> int:
     # for.
     holder = packagekit.lock_holder()
     if holder is not None:
+        ours = packagekit.holder_is_ours(holder, _OUR_CHECK)
+        waits = ours or packagekit.holder_is_packagekit(holder)
         _heading(
-            "Waiting for the package lock: "
+            ("Waiting for the package lock: " if waits else "The package lock is taken: ")
             + packagekit.describe_holder(holder, _OUR_CHECK)
         )
-        ours = packagekit.holder_is_ours(holder, _OUR_CHECK)
         _, detail = packagekit.wait_for_lock(
             timeout_s=packagekit.UPDATE_WAIT_S,
             ours=_OUR_CHECK,
             # A refresh can run for minutes, so say something periodically
             # rather than letting the terminal look hung.
             on_progress=lambda secs: _heading(
-                "Still waiting for this application's own update check"
+                "Still waiting for this app's own update check"
                 f" ({secs:.0f}s)"
                 if ours
                 else f"Still waiting for PackageKit ({secs:.0f}s)"
@@ -604,9 +643,9 @@ def _refresh_and_upgrade(args: list[str], *, cleanup: bool) -> int:
     missing = _missing_sources(refresh_output) if rc != 0 else []
     if rc != 0:
         if missing:
-            _heading("Couldn't reach these software sources: " + ", ".join(missing))
+            _heading("Could not reach these software sources: " + ", ".join(missing))
         else:
-            _heading("Couldn't reach some of your software sources")
+            _heading("Some software sources could not be checked")
         _heading(
             "Carrying on. For these, the details already saved on this computer "
             "are used instead."
@@ -620,10 +659,8 @@ def _refresh_and_upgrade(args: list[str], *, cleanup: bool) -> int:
     if rc not in _OK_EXITS and missing:
         _heading(_stopped_by(missing))
     if rc not in _OK_EXITS and "ZYPP_CONF" in os.environ:
-        # The upgrade's own output cannot be read here (it goes straight to
-        # the terminal, which the user may be typing into), so this cannot
-        # tell whether slow servers were the cause. It only says what to try
-        # if they were.
+        # Whether slow servers were the cause is not known: the dup's output is
+        # not examined. This only says what to try if they were.
         _heading(_SLOW_SERVERS_HINT)
     if rc not in _OK_EXITS:
         return rc

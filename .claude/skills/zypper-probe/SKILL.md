@@ -1,6 +1,6 @@
 ---
 name: zypper-probe
-description: Measure how zypper, libzypp, PackageKit, snapper or polkit actually behave on this machine before code relies on it, without changing the system, then keep the result as a test fixture and a CLAUDE.md note. Use when a change depends on a tool's output, exit code, lock or timing, or when a bug report needs to be reproduced against the real package system.
+description: Measure how zypper, libzypp, PackageKit, snapper or polkit actually behave on this machine before code relies on it, without changing the system, then keep the result as a test fixture and a note in docs/design. Use when a change depends on a tool's output, exit code, lock or timing, or when a bug report needs to be reproduced against the real package system.
 argument-hint: "<what to find out>"
 ---
 
@@ -8,7 +8,7 @@ argument-hint: "<what to find out>"
 
 Question to answer: `$ARGUMENTS`
 
-Most of the hard-won rules in CLAUDE.md came from measuring rather than
+Most of the hard-won rules in CLAUDE.md and docs/design came from measuring rather than
 assuming: the `PAGER` crash, `dup` refusing to refresh, PackageKit's lock, the
 solver's question, the title bar's alpha. Follow the same method. Find out what
 the tool does on this machine, keep the evidence, and record it.
@@ -68,7 +68,7 @@ the exit code is often the finding.
    `modifyrepo`, `addrepo`, `removerepo`, `snapper create/delete/rollback`,
    masking or stopping `packagekit`, and killing whatever holds
    `/run/zypp.pid` (it may be mid-transaction). If a question can only be
-   answered that way, as with the VLC source in CLAUDE.md, explain what it
+   answered that way, as with the VLC source in docs/design/checking.md, explain what it
    will change and how to undo it, and let the user decide.
 
 ## 3. Keep the evidence
@@ -91,7 +91,7 @@ the exit code is often the finding.
 
 ## 4. Record it
 
-Add the finding to CLAUDE.md under the module it affects, in the style already
+Add the finding to the note in docs/design that covers it, in the style already
 there: say it was measured, give the version ("Measured on zypper 1.14.101"),
 state what was observed, and state what the code does about it. Write only what
 was observed. If something was inferred and not measured, say that instead.
@@ -100,5 +100,5 @@ was observed. If something was inferred and not measured, say that instead.
 
 1. What was run, and who ran it (you, or the user via `!`).
 2. The result, with the exit code and versions.
-3. What it means for the code, and which fixture and CLAUDE.md lines now hold
+3. What it means for the code, and which fixture and design note now hold
    it.

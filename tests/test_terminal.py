@@ -289,3 +289,27 @@ def test_output_after_a_resize_goes_on_below(app):
     term._screen.resize(6, 80)
     term.feed(b"after\r\n")
     assert _lines(term)[-2:] == ["line 17", "after"]
+
+
+def test_a_resize_with_the_cursor_high_up_keeps_what_comes_next(app):
+    term = TerminalWidget()
+    term._screen.resize(20, 80)
+    term.feed(b"".join(b"line %02d\r\n" % n for n in range(18)) + b"\x1b[2;1H")
+    term._screen.resize(6, 80)
+    assert term._screen.cursor.y >= 0
+    term.feed(b"AFTER")
+    assert "AFTER" in term.buffer_text()
+
+
+def test_the_terminal_is_not_handed_on_to_other_programs(app):
+    """Restarting the app replaces the process, and a terminal it still held
+    without reading froze the update."""
+    sess = PtySession()
+    done = []
+    sess.finished.connect(done.append)
+    sess.start(["/bin/sleep", "20"])
+    assert os.get_inheritable(sess._fd) is False
+    sess.interrupt()
+    if not _pump_until(lambda: done != [], 1000):
+        sess.terminate()
+        assert _pump_until(lambda: done != [])

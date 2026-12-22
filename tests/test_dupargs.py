@@ -189,7 +189,7 @@ def test_the_warning_is_generic_when_no_source_can_be_named(monkeypatch, capsys)
 
     assert helper_run_update.main() == 0
     assert ran[1] == ["zypper", "--no-refresh", "dup"]
-    assert "some of your software sources" in capsys.readouterr().out.lower()
+    assert "some software sources could not be checked" in capsys.readouterr().out.lower()
 
 
 def test_the_refresh_still_runs_on_a_terminal():

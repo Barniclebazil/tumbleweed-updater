@@ -54,8 +54,8 @@ RESTART_NEEDED = "Restart the computer to finish installing earlier updates."
 RESTART_WHY = "Some of the updates take effect only after the computer restarts."
 
 NO_SNAPSHOTS = (
-    "Updates will not take a snapshot first, so you will not be able to roll "
-    "back if an update goes wrong. To fix this, install the "
+    "System updates will not take a snapshot first, so you will not be able "
+    "to roll back if one goes wrong. To fix this, install the "
     "snapper-zypp-plugin package, for example with: "
     "sudo zypper install snapper-zypp-plugin"
 )
@@ -77,7 +77,7 @@ def updates_available(total: int) -> str:
 
 
 def switched_off_text(name: str) -> str:
-    return f"{name} is switched off, so its programs aren't being updated."
+    return f"{name} is switched off, so its programs are not being updated."
 
 
 # How long a source has to have been unreachable before the window stops
@@ -112,14 +112,14 @@ def missing_sources_text(failed, total: int, since=None) -> str:
     names = [name for _alias, name in failed]
     if len(names) == 1:
         opening = (
-            "This application could not reach the software source "
+            "This app could not reach the software source "
             f'"{names[0]}", so its updates were not included in this check.'
         )
         theirs = f'"{names[0]}"'
         again = "it can be reached again"
     else:
         opening = (
-            f"This application could not reach {len(names)} of your software "
+            f"This app could not reach {len(names)} of your software "
             f"sources ({', '.join(names)}), so their updates were not included "
             "in this check."
         )
@@ -226,8 +226,7 @@ def locked_text(listed: int, checked: str) -> str:
         )
         return f"{opening} {which} found by the last check, {checked}."
     return (
-        f"{opening} Press Wait for it and retry to check again when it has "
-        "finished."
+        f"{opening} When it has finished, press {WAIT_BUTTON}."
     )
 
 

@@ -386,8 +386,13 @@ class MainWindow(QMainWindow):
         # updates because some other source failed one night, and a day put off
         # for a source must not end because a question turned up. A check that
         # failed outright learnt nothing, so it ends nothing.
+        # Nor does one made with other options than ours learn whether our
+        # question has gone: _recheck_with_own_options() finds out.
+        same_options = status.solver_args == solver_args_from_prefs(
+            self._settings.load()
+        )
         gone = {
-            DEFER_QUESTION: not status.zypper.needs_decision,
+            DEFER_QUESTION: same_options and not status.zypper.needs_decision,
             DEFER_SOURCES: not status.zypper.failed_repos,
         }
         reason = self._settings.deferred_for()
@@ -619,12 +624,12 @@ class MainWindow(QMainWindow):
         else:
             self._check_failure = wording.CHECK_FAILED
             self._check_failure_detail = message
-        if ok:
-            self._statusbar("Update check complete.")
         # Re-read the status file directly rather than relying on the app's
         # file-system watcher having already fired — don't let a missed or
         # delayed watch event leave the window showing stale data.
         status = read_status()
+        if ok and not (status is not None and status.zypper.error):
+            self._statusbar("Update check complete.")
         if status is not None:
             self.apply_zypper_status(status)
         else:
@@ -704,6 +709,9 @@ class MainWindow(QMainWindow):
         self._settings.set_deferred_until(day, reason)
         self._statusbar(f"Reminder set for {wording.day(day)}.")
         self._render()
+        # So the app knows a deferral is in force, and the first count after it
+        # is a reminder.
+        self._report_count()
 
     def _on_update_clicked(self) -> None:
         """Start an update run.
@@ -785,6 +793,9 @@ class MainWindow(QMainWindow):
         self._set_running(True)
         self.stateChanged.emit(TrayState.INSTALLING, "Installing updates…")
         self._runner.start(steps)
+        # Again, now that it runs: the last run's failure and the offer to
+        # restart the computer have to go.
+        self._render_banner(self._deferral())
         self._terminal.setFocus()
 
     def _on_run_progress(self, text: str, value: int, maximum: int) -> None:
@@ -857,6 +868,10 @@ class MainWindow(QMainWindow):
         # Re-check so the list and counts reflect reality. This puts its own
         # message in the status bar, so it has to come after the reset.
         self._on_check_clicked()
+        if ok:
+            # Over the check's own note, which its moving bar repeats: this may
+            # be the one place that says Stop left updates out.
+            self._statusbar(message)
         # Last, because it waits for an answer.
         if offer_restart:
             self._handle_reboot_needed()
@@ -868,6 +883,8 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Restart recommended", wording.RESTART_WHY)
 
     def _offer_restart(self) -> None:
+        if self._runner.is_running:
+            return  # never in the middle of an update
         if dialogs.ask(
             self, "Restart now?", wording.RESTART_WHY, "Restart now", "Later"
         ):
@@ -955,8 +972,14 @@ class MainWindow(QMainWindow):
         self._render_banner(deferral)
         self._empty_text.setText(self._empty_list_text(z, deferral))
 
-        checked = wording.relative_time(self._status.generated)
-        bits = [f"Last checked {checked}"]
+        generated = self._status.generated
+        # The list goes when the computer starts, so with none there may still
+        # have been checks before that: not "never".
+        bits = [
+            f"Last checked {wording.relative_time(generated)}"
+            if generated
+            else "Press Check now to look for updates."
+        ]
         if z.count and z.download_size:
             bits.append(f"{human_bytes(z.download_size)} to download")
         if z.count and z.space_diff > 0:
@@ -1144,6 +1167,9 @@ class MainWindow(QMainWindow):
             self._run_bar.setRange(0, 0)
         self._update_banner_button()
         self._update_log_controls()
+        if running:
+            # The runner has not started yet, so the line above cannot know.
+            self._btn_hide_log.hide()
 
     def _update_log_controls(self) -> None:
         # isVisibleTo(), not isVisible(): a child of a window that has never

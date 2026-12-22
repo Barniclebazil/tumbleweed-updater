@@ -125,7 +125,8 @@ class SettingsDialog(QDialog):
         form.addRow("Check for updates:", self._interval)
 
         hint = QLabel(
-            "The scheduled check runs even when this app is not running. "
+            "The scheduled check runs even when this app is not running, but "
+            "not while the computer is on battery. "
             "Changing how often it runs asks for an administrator password."
         )
         hint.setWordWrap(True)
@@ -206,8 +207,8 @@ class SettingsDialog(QDialog):
             "updated without asking too. Firmware updates still ask.\n\n"
             "If packages in the update clash with each other, the update stops "
             "and nothing is installed. If the last check for updates found a "
-            "clash, this setting is overridden for that update and you are "
-            "asked in the terminal to choose a fix.\n\n"
+            "clash, zypper asks in the terminal for that update, so that you "
+            "can choose a fix.\n\n"
             "zypper options: -y --auto-agree-with-licenses\n"
             "flatpak option: -y"
         )
@@ -221,7 +222,8 @@ class SettingsDialog(QDialog):
             "are, the app downloads a small test file from each server before "
             "every update, and about once a day for the checks. If the test "
             "fails or your connection is slow, the app waits for slow servers. "
-            "Checks that run on their own schedule always do this."
+            "Checks that run on their own schedule skip slow servers even when "
+            "this is unticked."
         )
         grid.addRow("", self._skip_slow)
 
@@ -570,8 +572,8 @@ class SettingsDialog(QDialog):
                 QMessageBox.warning(
                     self,
                     "Could not change the schedule",
-                    "Another schedule change is still in progress. The rest of "
-                    "your settings were saved.",
+                    "The schedule was not changed, because another change to it "
+                    "is still in progress. The rest of your settings were saved.",
                 )
                 self.accept()
         else:
@@ -604,7 +606,7 @@ class SettingsDialog(QDialog):
             dialogs.show_failure(
                 self,
                 "Could not change the schedule",
-                "The update schedule was not changed.",
+                "The new schedule did not take full effect.",
                 message,
             )
         self.accept()

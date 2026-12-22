@@ -585,7 +585,7 @@ def test_a_source_we_switched_off_is_offered_back(window, monkeypatch):
         lambda: ReposResult(repos=[Repo(alias="vlc", name="VLC", enabled=False)]),
     )
     text = _apply(window, packages=_some_packages(3))
-    assert text == "VLC is switched off, so its programs aren't being updated."
+    assert text == "VLC is switched off, so its programs are not being updated."
     assert _banner_button(window) == "Switch VLC back on"
 
 
@@ -1810,6 +1810,7 @@ def test_the_introduction_is_still_there_once_the_run_has_started(window, monkey
     UpdateRunner.start(), which is how that went unnoticed."""
     window._terminal.feed(b"FROM THE RUN BEFORE\r\n")
     _really_run(window, monkeypatch, "echo WORKING")
+    assert window._btn_hide_log.isHidden()  # nothing to clear until it ends
     assert _pump_until(lambda: not window._runner.is_running)
     text = window._terminal.buffer_text()
     assert text.index("The following will run") < text.index("$ zypper dup")
@@ -2031,3 +2032,53 @@ def test_the_list_stays_where_it_was_scrolled_to(window, app):
     window._on_flatpak_result(FlatpakResult())
     app.processEvents()
     assert bar.value() == 80
+
+
+def test_no_restart_button_and_no_old_failure_during_a_run(
+    window, monkeypatch, prefs_restored
+):
+    _save({"reboot_action": "offer"})
+    _zypper_wants_a_restart()
+    window._run_failure = "The system update did not finish."
+    _really_run(window, monkeypatch, "sleep 0.5")
+    assert window._runner.is_running
+    assert window._banner.isHidden() or window._banner.button.isHidden()
+    assert "did not finish" not in window._banner.label.text() or (
+        window._banner.isHidden()
+    )
+    asked = []
+    monkeypatch.setattr(dialogs, "ask", lambda *a, **k: asked.append(a) or False)
+    window._offer_restart()
+    assert asked == []
+    monkeypatch.setattr(window, "_handle_reboot_needed", lambda: None)
+    assert _pump_until(lambda: not window._runner.is_running)
+
+
+def test_a_check_with_other_options_does_not_lift_a_question_put_off(
+    window, prefs_restored
+):
+    _save({"dup_allow_vendor_change": True})
+    mine = ["--allow-vendor-change"]
+    window.apply_zypper_status(
+        UpdateStatus(zypper=ZypperResult(needs_decision=True), solver_args=mine)
+    )
+    window._banner.week.click()
+    _checked(window)  # the scheduled check, without the option
+    assert SettingsStore().deferred_for() == DEFER_QUESTION
+    window.apply_zypper_status(UpdateStatus(solver_args=mine))
+    assert SettingsStore().deferred_for() is None
+
+
+def test_what_a_stop_left_out_is_still_on_screen_after_the_run(window):
+    window._on_run_finished(True, "It finished. The updates after it did not run.")
+    assert "did not run" in window._note.text()
+
+
+def test_putting_off_reports_a_count(window, prefs_restored):
+    """The app has to hear of it, or the reminder would find nothing new."""
+    _save({"include_firmware": False})
+    window._on_flatpak_result(FlatpakResult())
+    seen = _counts(window)
+    _checked(window, needs_decision=True)
+    window._banner.tomorrow.click()
+    assert len(seen) == 2

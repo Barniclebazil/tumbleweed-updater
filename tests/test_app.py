@@ -204,7 +204,7 @@ def test_quitting_during_an_update_says_what_becomes_of_it(monkeypatch, outlives
     assert not Application._confirm_leaving(
         SimpleNamespace(window=window), "Quit", "Quit"
     )
-    assert ("carries on without this window" in asked[0]) is outlives
+    assert ("it carries on without the app" in asked[0]) is outlives
     window.runner_active = False
     assert Application._confirm_leaving(SimpleNamespace(window=window), "Quit", "Quit")
     assert len(asked) == 1

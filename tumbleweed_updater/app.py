@@ -330,8 +330,9 @@ class Application:
             return True
         if self.window.run_outlives_the_app:
             what = (
-                "The system update carries on without this window, but it stops "
-                "if it needs an answer from you. Any Flatpak or firmware "
+                "If it is already downloading or installing system packages, "
+                "it carries on without the app. If it has not got that far, or "
+                "needs an answer from you, it stops. Any Flatpak or firmware "
                 "updates after it will not start."
             )
         else:

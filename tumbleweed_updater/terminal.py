@@ -113,7 +113,8 @@ class _Screen(pyte.Screen):
             }
             self.buffer.clear()
             self.buffer.update(rows)
-            self.cursor.y -= surplus
+            # The cursor may be above the last line, where a program moved it.
+            self.cursor.y = max(0, self.cursor.y - surplus)
             # Set here, so that pyte sees nothing left to drop.
             self.lines = lines
             self.set_margins()

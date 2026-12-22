@@ -50,3 +50,16 @@ def _nothing_left_on_this_computer(tmp_path, monkeypatch):
     monkeypatch.setattr(restart, "REBOOT_FLAG", str(tmp_path / "reboot-needed"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setattr(mainwindow, "session_is_active", lambda: True)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_package_tools(tmp_path_factory, monkeypatch):
+    """No test may reach the real zypper, flatpak, fwupdmgr or pkexec: one whose
+    stand-in misses would otherwise update the machine the tests run on. A test
+    that puts its own stand-in first on PATH still gets that one."""
+    folder = tmp_path_factory.mktemp("no-real-tools")
+    for name in ("zypper", "flatpak", "fwupdmgr", "pkexec", "snapper", "systemctl"):
+        tool = folder / name
+        tool.write_text(f"#!/bin/sh\necho 'test reached the real {name}' >&2\nexit 99\n")
+        tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}:{os.environ['PATH']}")

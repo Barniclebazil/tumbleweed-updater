@@ -267,7 +267,7 @@ class SnapshotsDialog(QDialog):
         pre, post = self._status_pair
 
         dlg = QDialog(self)
-        dlg.setWindowTitle(f"Changes between snapshot {pre} and {post}")
+        dlg.setWindowTitle(f"Changes between snapshots {pre} and {post}")
         dlg.resize(560, 420)
         lay = QVBoxLayout(dlg)
         view = QPlainTextEdit(text)

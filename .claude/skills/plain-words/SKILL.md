@@ -35,34 +35,49 @@ User-facing text lives in these places. Use the names to find it, since line
 numbers move. When checking an older commit, some of these names may not exist
 yet, which is not a finding.
 
-1. `tumbleweed_updater/mainwindow.py`: `_missing_sources_text()`,
-   `_stuck_sources_text()`, `_locked_text()`, `_render_banner()`,
-   `_check_failure`, `_run_failure`, the headline and `_subline`, every
-   `QMessageBox`, `statusBar().showMessage()`, button labels and tooltips.
-2. `tumbleweed_updater/sources.py`: `NEEDS_A_DECISION`.
-3. `tumbleweed_updater/app.py`: `tray.showMessage()` notifications, and the
-   question about Plasma's update notifier.
-4. `tumbleweed_updater/tray.py`: menu labels and tooltips.
-5. `tumbleweed_updater/settingsdialog.py`, `snapshotsdialog.py`, `terminal.py`:
-   labels, tooltips and `QMessageBox` text.
-6. `tumbleweed_updater/repos.py`: messages that replace zypper's, such as
-   `set_enabled()`'s for a held lock.
-7. `data/org.opensuse.tumbleweedupdater.policy`: each `<message>` is the
-   sentence in the polkit password dialog, so it is dialog text.
-8. `data/*.desktop`: `Name`, `GenericName` and `Comment` appear in the
-   launcher.
-9. `helper/check` and `tumbleweed_updater/sources.py`: the strings put into
-   `ZypperResult.error` ("zypper exited N" and the like). They reach the banner
-   through `z.error`, so check them under section 3.
-10. `helper/run-update` (`_heading()`, `_stopped_by()`) and
-    `tumbleweed_updater/runner.py` (`append_notice` lines): this app's own
-    sentences in the terminal.
-11. `README.md`.
+1. `tumbleweed_updater/wording.py`: the headlines and banner constants,
+   `missing_sources_text()`, `closing()`, `stuck_sources_text()`,
+   `locked_text()`, `switched_off_text()`, `deferred_sources_text()`,
+   `next_reminder()`, `relative_time()` and `introduction()`.
+2. `tumbleweed_updater/banner.py` (`decide()`: button labels and any text built
+   there) and `bannerbox.py` ("Remind me" buttons, the tooltip's "Technical
+   details:").
+3. `tumbleweed_updater/mainwindow.py`: `_check_failure`, `_run_failure`, the
+   headline and `_subline`, `_empty_list_text()`, `_busy_reason()`, every
+   `QMessageBox` and `dialogs.ask()` or `dialogs.show_failure()` call,
+   `_statusbar()` messages, the update notice, button labels and tooltips.
+4. `tumbleweed_updater/updatelist.py`: `KIND_TITLES`, `FIRMWARE_GROUP` and
+   `firmware_tooltip()`.
+5. `tumbleweed_updater/sources.py`: `NEEDS_A_DECISION`.
+6. `tumbleweed_updater/app.py`: `tray.showMessage()` notifications,
+   `_confirm_leaving()` and the question about Plasma's update notifier
+   (`autostart.NOTIFIER_EXPLAINED`).
+7. `tumbleweed_updater/tray.py`: menu labels and tooltips.
+8. `tumbleweed_updater/settingsdialog.py`, `snapshotsdialog.py`, `terminal.py`:
+   tab names, labels, tooltips and `QMessageBox` text.
+9. `tumbleweed_updater/repos.py` (`LOCKED_MESSAGE`, used by `set_enabled()`)
+   and `privileged.py` (the messages from `NOT_AUTHORISED` to
+   `PKEXEC_MISSING`).
+10. `tumbleweed_updater/progress.py` (`describe()`): the text above the progress
+    bar.
+11. `data/org.opensuse.tumbleweedupdater.policy`: each `<message>` is the
+    sentence in the polkit password dialog, so it is dialog text.
+12. `data/*.desktop`: `Name`, `GenericName` and `Comment` appear in the
+    launcher.
+13. `helper/check` and `tumbleweed_updater/sources.py`: the strings put into
+    `ZypperResult.error` ("zypper exited N" and the like). They reach the banner
+    through `z.error`, so check them under section 3.
+14. `helper/run-update` (`_heading()`, `_stopped_by()`) and
+    `tumbleweed_updater/runner.py` (`append_notice` lines, step labels, the
+    `what` names, `STOPPING` and the messages sent with `finished`): this app's
+    own sentences in the terminal and the window.
+15. `README.md`.
 
 Out of scope: comments, docstrings, log output, and zypper's or flatpak's own
 words in the terminal. CLAUDE.md keeps those untouched on purpose, because the
 terminal is the record of what actually happened. This app's own notices in
-the terminal (`append_notice`, and the helper messages in item 10) get the style
+the terminal (`append_notice`, `wording.introduction()` and the helper messages
+in item 14) get the style
 check in section 4 but not the vocabulary rule in section 3, since they sit
 beside the exact command line. Check that each one is accurate about what
 happened in every case that can reach it.
@@ -85,7 +100,7 @@ what the reader types.
    judgement call when a plainer word would do.
 4. No exit codes, pids, aliases, file paths or command names. Name a source by
    its display name and never by its alias. Name a lock holder in words, as
-   `_locked_text()` does, and not by pid.
+   `wording.locked_text()` does, and not by pid.
 5. Do not paste raw text from a tool. zypper's sentence "System management is
    locked by the application with pid N (zypper). Close this application before
    trying again" breaks rules 3 and 4, and the pid is usually this app's own.

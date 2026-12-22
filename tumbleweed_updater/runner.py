@@ -43,7 +43,8 @@ from .pty_session import PtySession
 _STOPPED_EXITS = (105, 130)
 
 # The progress row once Stop has been pressed.
-STOPPING = "Stopping the update. Packages already being installed finish first."
+STOPPING = "Stopping the update."
+STOPPING_ZYPPER = f"{STOPPING} The package being installed finishes first."
 
 
 @dataclass
@@ -106,6 +107,7 @@ class UpdateRunner(QObject):
         self._step: Step | None = None
         self._step_no = 0
         self._steps = 0
+        self._installs_nothing = False
         self._progress: ZypperProgress | None = None
         # Set once Ctrl-C has gone to a step: zypper may still finish the
         # package it is on, and the bar must not carry on as if nothing
@@ -236,6 +238,11 @@ class UpdateRunner(QObject):
         self.succeeded = set()
         self._step_no = 0
         self._steps = len(steps)
+        # zypper options typed in Settings that stop short of installing.
+        self._installs_nothing = any(
+            step.kind == "zypper" and (step.download_only or "--dry-run" in step.argv)
+            for step in steps
+        )
         self._cancelling = False
         self._last_progress = None
         self._stop_creeping()
@@ -276,7 +283,12 @@ class UpdateRunner(QObject):
         if not self._queue:
             self._running = False
             self._terminal.detach()
-            self.finished.emit(True, "All updates completed.")
+            self.finished.emit(
+                True,
+                "Finished. No system packages were installed."
+                if self._installs_nothing
+                else "All updates completed.",
+            )
             return
 
         step = self._queue.pop(0)
@@ -305,7 +317,8 @@ class UpdateRunner(QObject):
 
     def _emit_progress(self) -> None:
         if self._cancelling:
-            update = (STOPPING, 0, 0)
+            zypper = self._step is not None and self._step.kind == "zypper"
+            update = (STOPPING_ZYPPER if zypper else STOPPING, 0, 0)
         elif self._step is None:
             return
         else:
