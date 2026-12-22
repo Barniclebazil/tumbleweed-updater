@@ -3,7 +3,7 @@
 #
 
 Name:           tumbleweed-updater
-Version:        0.16.1
+Version:        0.17.0
 Release:        0
 Summary:        Tray-based update manager for openSUSE Tumbleweed on KDE
 License:        GPL-3.0-or-later
@@ -72,6 +72,9 @@ DESTDIR=%{buildroot} PREFIX=%{_prefix} SITELIB=%{python3_sitelib} \
 %{_datadir}/applications/org.opensuse.TumbleweedUpdater.desktop
 
 %changelog
+* Tue Dec 22 2026 Barrie O'Neill Williams <barrie.oneill.williams@gmail.com> - 0.17.0
+- Stop update now lets the package being installed finish first, and closing the app no longer interrupts system packages that are being installed. A log of each update is saved, and the window says when a restart is still needed. Settings are now in tabs.
+
 * Thu Dec 03 2026 Barrie O'Neill Williams <barrie.oneill.williams@gmail.com> - 0.16.1
 - When updates are waiting, the tray icon now turns orange without a dot in the corner. A failed check still shows a red dot.
 
