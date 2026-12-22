@@ -303,8 +303,8 @@ Kdenlive and FreeCAD: the dry run stopped at a question that only time would
 answer, and nothing could quieten it.
 
 Lifting is per reason, in `apply_zypper_status()`. A check made with other
-options than the user's (`solver_args`) never lifts a question. A check with no error ends a
-`DEFER_QUESTION` deferral when `needs_decision` is false, and a `DEFER_SOURCES`
+options than the user's (`solver_args`) never lifts a question. A check with no
+error ends a `DEFER_QUESTION` deferral when `needs_decision` is false, and a `DEFER_SOURCES`
 one when `failed_repos` is empty; a check that failed outright learnt nothing
 and ends nothing. It is per reason because a week put off for a question must
 not go on hiding real updates because some other source failed one night, nor a
