@@ -19,7 +19,7 @@ DEFAULT_INTERVAL = "every 3 hours"
 # preference and the argument helper/set-interval checks, so the wording lives
 # here instead of replacing them.
 LABELS: dict[str, str] = {
-    "manual": "Only when I press Check now",
+    "manual": "Never on a schedule",
     "hourly": "Every hour",
     "every 3 hours": "Every 3 hours",
     "daily": "Once a day",

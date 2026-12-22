@@ -35,3 +35,31 @@ def _no_real_fwupdmgr(request, monkeypatch):
     monkeypatch.setattr(
         sources, "check_firmware", lambda: sources.FirmwareResult(available=False)
     )
+
+
+@pytest.fixture(autouse=True)
+def _nothing_left_on_this_computer(tmp_path, monkeypatch):
+    """Keep tests away from what the app and its helpers leave on disk: the
+    remembered speed test, the saved update logs, and zypper's mark for a
+    waiting restart, which may well be there on the machine running the tests.
+    A test that wants the mark creates restart.REBOOT_FLAG."""
+    from tumbleweed_updater import mainwindow, mirrorspeed, restart
+
+    monkeypatch.setattr(mirrorspeed, "RESULT_FILE", str(tmp_path / "speed.json"))
+    monkeypatch.setattr(mirrorspeed, "network_id", lambda: "test-network")
+    monkeypatch.setattr(restart, "REBOOT_FLAG", str(tmp_path / "reboot-needed"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(mainwindow, "session_is_active", lambda: True)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_package_tools(tmp_path_factory, monkeypatch):
+    """No test may reach the real zypper, flatpak, fwupdmgr or pkexec: one whose
+    stand-in misses would otherwise update the machine the tests run on. A test
+    that puts its own stand-in first on PATH still gets that one."""
+    folder = tmp_path_factory.mktemp("no-real-tools")
+    for name in ("zypper", "flatpak", "fwupdmgr", "pkexec", "snapper", "systemctl"):
+        tool = folder / name
+        tool.write_text(f"#!/bin/sh\necho 'test reached the real {name}' >&2\nexit 99\n")
+        tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}:{os.environ['PATH']}")

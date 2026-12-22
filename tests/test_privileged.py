@@ -140,3 +140,15 @@ def test_run_check_passes_the_slow_server_option_only_when_asked(
 
     assert len(seen[0]) == (2 if allow else 1)
     assert (seen[0][1:] == ["--allow-slow-mirrors"]) is allow
+
+
+def test_run_check_passes_the_options_that_change_the_list(runner, monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        runner, "_spawn", lambda argv, on_finish, **kw: seen.append(argv) or object()
+    )
+    assert runner.run_check(
+        allow_slow_mirrors=True, solver_args=["--allow-vendor-change"]
+    )
+    # The helper takes its own option first and no other order.
+    assert seen[0][1:] == ["--allow-slow-mirrors", "--allow-vendor-change"]

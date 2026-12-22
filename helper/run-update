@@ -2,9 +2,9 @@
 """Interactive openSUSE Tumbleweed system upgrade.
 
 Invoked as root through pkexec by Tumbleweed Updater, attached to the GUI's
-embedded terminal so the user answers zypper's prompts directly. The child
-processes inherit this process's terminal, which is what keeps zypper
-interactive and coloured.
+embedded terminal so the user answers zypper's prompts directly. zypper gets a
+terminal of its own, relayed to that one (_run_zypper() says why); flatpak and
+fwupdmgr inherit this process's.
 
 Usage: run-update [--cleanup] [zypper dup options...]
        run-update --flatpak [--cleanup] [-y]
@@ -56,17 +56,29 @@ even when the last person to use the app was the legitimate user.
 
 Btrfs snapshots are handled by zypper itself (snapper-zypp-plugin); this
 script does not touch snapshots.
+
+Stopping, and losing the app. This script never kills what it started. Ctrl-C
+(the window's Stop button) is passed to zypper alone, which stops at the next
+safe point; this script waits for it and starts nothing more. If the
+app goes away, its terminal goes with it: the hang-up is ignored, here and in
+everything started from here, so an install under way finishes. A question
+nobody can answer any more ends zypper with nothing installed, and Flatpak
+takes it as "no". fwupdmgr would take it as "yes", so it is ended instead: see
+_run_firmware().
 """
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import os
 import pty
+import select
 import signal
 import subprocess
 import sys
 import termios
+import tty
 
 # Add the repository root when running from a checkout; see helper/check for why
 # this is guarded.
@@ -104,70 +116,240 @@ _SLOW_SERVERS_HINT = (
 PAGER = "/usr/bin/cat"
 
 
+class _Stopped(SystemExit):
+    """Leave now: the user pressed Stop, or the computer is shutting down."""
+
+    def __init__(self) -> None:
+        super().__init__(130)  # 128 + SIGINT, the shell's convention
+
+
+# Whether a stop has been asked for, whether a command is running that has to
+# be waited for before it can be obeyed, and the zypper (or fwupdmgr) to pass a
+# Ctrl-C to.
+_stop_asked = False
+_busy = False
+_zypper: subprocess.Popen | None = None
+# A Ctrl-C that came while zypper was being started, still to be passed on.
+_ctrl_c_waiting = False
+
+
+def _on_stop(signum, _frame) -> None:
+    """Handle Ctrl-C and SIGTERM without harming a command that is running.
+
+    subprocess.call() kills its child when an exception passes through it,
+    a quarter of a second after Ctrl-C. That is what this used to do to zypper
+    in the middle of an install. So while a command runs this only takes note
+    and, for zypper, passes the Ctrl-C on: see _run_zypper(). A SIGTERM is not
+    passed on, since a shutdown sends every process its own. With nothing
+    running, waiting for the package lock say, it leaves at once.
+    """
+    global _stop_asked, _ctrl_c_waiting
+    _stop_asked = True
+    if not _busy:
+        raise _Stopped()
+    if signum == signal.SIGINT:
+        if _zypper is None:
+            _ctrl_c_waiting = True
+        elif _zypper.poll() is None:
+            _zypper.send_signal(signal.SIGINT)
+
+
+def _app_gone() -> bool:
+    """Whether the terminal this was started in has been closed."""
+    try:
+        termios.tcgetattr(sys.__stdout__.fileno())
+    except termios.error as exc:
+        # EIO is a terminal whose other end has gone. Anything else (ENOTTY)
+        # was never a terminal: a test, or output sent to a file.
+        return exc.args[0] == errno.EIO
+    except (OSError, ValueError, AttributeError):
+        return False
+    return False
+
+
+def _must_stop() -> bool:
+    """Whether to start nothing more once the command that ran has ended."""
+    return _stop_asked or _app_gone()
+
+
 def _heading(text: str) -> None:
-    sys.stdout.write(f"\033[1m==> {text}\033[0m\n")
-    sys.stdout.flush()
+    try:
+        sys.stdout.write(f"\033[1m==> {text}\033[0m\n")
+        sys.stdout.flush()
+    except OSError:
+        pass  # the app has gone; what is running still has to be waited for
 
 
 def _run(argv: list[str]) -> int:
-    # Inherit stdin/stdout/stderr: they are the terminal the GUI is showing.
-    return subprocess.call(argv)
+    """Run *argv* in the terminal the GUI is showing, and always wait for it."""
+    global _busy
+    _busy = True
+    try:
+        # Inherits stdin/stdout/stderr. Not subprocess.call(): see _on_stop().
+        return subprocess.Popen(argv).wait()
+    finally:
+        _busy = False
 
 
-def _run_teed(argv: list[str]) -> tuple[int, str]:
-    """Run *argv* on a PTY, echoing its output live and keeping a copy.
+def _copy_window_size(source: int, target: int) -> None:
+    """Make zypper wrap its output for the terminal the user is looking at."""
+    try:
+        size = fcntl.ioctl(source, termios.TIOCGWINSZ, b"\0" * 8)
+        fcntl.ioctl(target, termios.TIOCSWINSZ, size)
+    except (OSError, ValueError):
+        pass  # not a terminal (a test, or output redirected)
 
-    The refresh output is needed twice: the user watches it go by, and
-    _missing_sources() reads it afterwards to name what could not be reached.
 
-    A plain pipe would satisfy the second and break the first in two ways.
-    zypper checks whether it is talking to a terminal, so it would drop its
-    colour and its progress line; and a prompt that ends without a newline -
-    "Do you want to reject the key, trust temporarily, or trust always?" is the
-    one that turns up during a refresh - would sit in the buffer unseen while
-    the app looked hung. So the child gets a real PTY, the same trick
-    tumbleweed_updater.pty_session uses for the dup itself, and this reads the
-    master end in whatever size chunks arrive.
+def _pass_keys_through(fd: int) -> list | None:
+    """Leave everything but Ctrl-C to zypper's own terminal.
 
-    stdin is left alone: it is still the terminal the GUI is showing, which is
-    what lets the user answer that prompt.
+    Returns what to restore afterwards, or None if *fd* is not a terminal.
+    Ctrl-C stays a signal here, for _on_stop() to pass on.
     """
+    try:
+        before = termios.tcgetattr(fd)
+        tty.setraw(fd, termios.TCSANOW)
+        mode = termios.tcgetattr(fd)
+        mode[3] |= termios.ISIG
+        for key in (termios.VQUIT, termios.VSUSP):
+            mode[6][key] = b"\0"
+        termios.tcsetattr(fd, termios.TCSANOW, mode)
+    except (termios.error, OSError, ValueError):
+        return None
+    return before
+
+
+def _run_zypper(argv: list[str]) -> tuple[int, str]:
+    """Run zypper on a terminal of its own, relaying it to the GUI's.
+
+    Returns its exit code and everything it printed, which _missing_sources()
+    reads after a refresh. Three reasons for a terminal of its own:
+
+    1. Ctrl-C. A terminal sends it to every process attached, and that
+       includes the rpm that zypper has unpacking a package. Measured on
+       zypper 1.14.101 in a container: rpm died half way through glibc-locale
+       ("Command was killed by signal 2"). From here it goes to zypper alone,
+       which finishes the package it is on and then stops.
+    2. The output is needed twice. On a plain pipe zypper drops its colour and
+       progress lines, and a question that ends without a newline ("Do you
+       want to reject the key, trust temporarily, or trust always?") would sit
+       unseen while the app looked hung.
+    3. It keeps zypper's questions working: zypper opens /dev/tty to ask them.
+
+    If the GUI's terminal goes away, zypper's is closed too. An install under
+    way finishes (the hang-up is ignored, see the end of this file), and a
+    question ends zypper with nothing installed, both measured.
+    """
+    return _relay(argv)
+
+
+def _run_firmware(argv: list[str]) -> int:
+    """Run fwupdmgr on a terminal of its own, and end it if the app goes.
+
+    When its input closes, fwupdmgr takes the default answer
+    (fu_console_input_bool() in fwupd 2.1.10). Left waiting at "Perform
+    operation? [Y|n]" by an app that quit, it would go on to install the
+    firmware. So it is killed before its terminal closes. A hang-up would not
+    do: the kernel sends that to the session's leader, which is this script.
+    An install already under way is the fwupd daemon's, and carries on.
+    """
+    return _relay(argv, end_with_app=True)[0]
+
+
+def _relay(argv: list[str], *, end_with_app: bool = False) -> tuple[int, str]:
+    """Run *argv* on a new terminal, passing keys in and output out."""
+    global _busy, _zypper, _ctrl_c_waiting
     captured = bytearray()
     master, slave = pty.openpty()
-    # Match the terminal we are attached to, so zypper wraps its output the way
-    # the user will see it.
-    try:
-        size = fcntl.ioctl(sys.stdout.fileno(), termios.TIOCGWINSZ, b"\0" * 8)
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, size)
-    except (OSError, ValueError):
-        pass  # not a terminal (a test, or output redirected): the default will do
+    keys, screen = sys.__stdin__.fileno(), sys.__stdout__.fileno()
+    _copy_window_size(screen, slave)
 
+    def own_terminal() -> None:
+        # In the child, after setsid(): makes this its /dev/tty.
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+    _busy = True
     try:
-        proc = subprocess.Popen(argv, stdout=slave, stderr=slave, close_fds=True)
+        proc = _zypper = subprocess.Popen(
+            argv,
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            start_new_session=True,
+            preexec_fn=own_terminal,
+        )
     except FileNotFoundError:
+        _busy = False
         os.close(master)
         os.close(slave)
         return 127, ""
-    # The parent's copy has to go, or the master never sees EOF.
+    if _ctrl_c_waiting:
+        _ctrl_c_waiting = False
+        proc.send_signal(signal.SIGINT)
+    # The parent's copy has to go, or the master never sees the end.
     os.close(slave)
 
-    out = sys.stdout.buffer
+    before = _pass_keys_through(keys)
+    on_resize = signal.signal(
+        signal.SIGWINCH, lambda *_: _copy_window_size(screen, master)
+    )
+    watched = [master, keys]
+    app_gone = False
     try:
         while True:
-            try:
-                chunk = os.read(master, 4096)
-            except OSError:
-                # Linux raises EIO on the master once the last slave closes,
-                # which is this loop's normal way to end.
+            # The end of zypper is the end, even if something it started (a
+            # service, say) still holds its terminal open: what is left in the
+            # terminal is read, and then this stops.
+            ended = proc.poll() is not None
+            ready, _, _ = select.select(watched, [], [], 0 if ended else 0.5)
+            if ended and master not in ready:
                 break
-            if not chunk:
-                break
-            out.write(chunk)
-            out.flush()
-            captured += chunk
+            if keys in ready:
+                try:
+                    typed = os.read(keys, 4096)
+                except OSError:
+                    typed = b""
+                if typed:
+                    os.write(master, typed)
+                elif before is None:
+                    watched.remove(keys)  # a test, or input from a file
+                else:
+                    app_gone = True
+                    break
+            if master in ready:
+                try:
+                    chunk = os.read(master, 65536)
+                except OSError:
+                    # Linux raises EIO on the master once the last slave
+                    # closes, which is this loop's normal way to end.
+                    break
+                if not chunk:
+                    break
+                captured += chunk
+                try:
+                    _write_all(screen, chunk)
+                except OSError:
+                    app_gone = True
+                    break
     finally:
+        if app_gone and end_with_app:
+            proc.kill()
         os.close(master)
-    return proc.wait(), captured.decode("utf-8", "replace")
+        rc = proc.wait()
+        _zypper = None
+        _busy = False
+        signal.signal(signal.SIGWINCH, on_resize)
+        if before is not None:
+            try:
+                termios.tcsetattr(keys, termios.TCSADRAIN, before)
+            except termios.error:
+                pass
+    return rc, captured.decode("utf-8", "replace")
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    while data:
+        data = data[os.write(fd, data) :]
 
 
 def _missing_sources(refresh_output: str) -> list[str]:
@@ -208,14 +390,14 @@ def _stopped_by(missing: list[str]) -> str:
     """
     if len(missing) == 1:
         return (
-            f"The upgrade stopped. {missing[0]} couldn't be reached, and "
+            f"The update stopped. {missing[0]} could not be reached, and "
             "there are no longer enough details about it on this computer to "
             f"go ahead without it. If {missing[0]} stays unreachable it needs "
             "replacing or removing in YaST → Software Repositories."
         )
     names = ", ".join(missing)
     return (
-        f"The upgrade stopped. These couldn't be reached: {names}. There "
+        f"The update stopped. These could not be reached: {names}. There "
         "are no longer enough details about them on this computer to go ahead "
         "without them. If they stay unreachable they need replacing or "
         "removing in YaST → Software Repositories."
@@ -231,7 +413,7 @@ def _upgrade(args: list[str], *, no_refresh: bool = False) -> int:
     """
     argv = ["zypper", *(["--no-refresh"] if no_refresh else []), "dup", *args]
     _heading(" ".join(argv))
-    return _run(argv)
+    return _run_zypper(argv)[0]
 
 
 # Options this script owns, stripped off the front before the rest is handed to
@@ -278,7 +460,7 @@ def _flatpak(args: list[str]) -> int:
     argv = ["flatpak", "update", "--system", *yes]
     _heading(" ".join(argv))
     rc = _run(argv)
-    if rc != 0 or not cleanup:
+    if rc != 0 or not cleanup or _must_stop():
         return rc
 
     # Runtimes left behind once no installed app needs them. Flatpak keeps any
@@ -336,11 +518,9 @@ def _firmware(args: list[str]) -> int:
         )
         return 2
     _heading(" ".join(FWUPDMGR_UPDATE))
-    try:
-        rc = _run(FWUPDMGR_UPDATE)
-    except FileNotFoundError:
+    rc = _run_firmware(FWUPDMGR_UPDATE)
+    if rc == 127:
         sys.stderr.write("run-update: fwupdmgr is not installed\n")
-        return 127
     return 0 if rc == _FWUPD_NOTHING_TO_DO else rc
 
 
@@ -386,18 +566,19 @@ def main() -> int:
     # for.
     holder = packagekit.lock_holder()
     if holder is not None:
+        ours = packagekit.holder_is_ours(holder, _OUR_CHECK)
+        waits = ours or packagekit.holder_is_packagekit(holder)
         _heading(
-            "Waiting for the package lock: "
+            ("Waiting for the package lock: " if waits else "The package lock is taken: ")
             + packagekit.describe_holder(holder, _OUR_CHECK)
         )
-        ours = packagekit.holder_is_ours(holder, _OUR_CHECK)
         _, detail = packagekit.wait_for_lock(
             timeout_s=packagekit.UPDATE_WAIT_S,
             ours=_OUR_CHECK,
             # A refresh can run for minutes, so say something periodically
             # rather than letting the terminal look hung.
             on_progress=lambda secs: _heading(
-                "Still waiting for this application's own update check"
+                "Still waiting for this app's own update check"
                 f" ({secs:.0f}s)"
                 if ours
                 else f"Still waiting for PackageKit ({secs:.0f}s)"
@@ -413,6 +594,7 @@ def main() -> int:
     if skip_slow:
         _heading("Testing how fast the download servers are")
         speed = mirrorspeed.run_speed_test()
+        mirrorspeed.remember(speed)
 
     # ZYPP_CONF goes into this process's environment because every zypper
     # below inherits it from here: the refresh, the upgrade and zypper clean.
@@ -432,9 +614,10 @@ def main() -> int:
 def _refresh_and_upgrade(args: list[str], *, cleanup: bool) -> int:
     """The refresh, the dup and the clean-up, in this process's environment."""
     _heading("Checking for new versions")
-    rc, refresh_output = _run_teed(["zypper", "refresh"])
+    rc, refresh_output = _run_zypper(["zypper", "refresh"])
     if (
         rc != 0
+        and not _must_stop()
         and "ZYPP_CONF" in os.environ
         and mirrorspeed.timed_out(refresh_output)
     ):
@@ -447,7 +630,9 @@ def _refresh_and_upgrade(args: list[str], *, cleanup: bool) -> int:
             "servers."
         )
         del os.environ["ZYPP_CONF"]
-        rc, refresh_output = _run_teed(["zypper", "refresh"])
+        rc, refresh_output = _run_zypper(["zypper", "refresh"])
+    if _must_stop():
+        raise _Stopped()
     if rc == sources.ZYPPER_EXIT_ZYPP_LOCKED:
         # Nothing else can run either, so there is no point going on.
         return rc
@@ -458,22 +643,24 @@ def _refresh_and_upgrade(args: list[str], *, cleanup: bool) -> int:
     missing = _missing_sources(refresh_output) if rc != 0 else []
     if rc != 0:
         if missing:
-            _heading("Couldn't reach these software sources: " + ", ".join(missing))
+            _heading("Could not reach these software sources: " + ", ".join(missing))
         else:
-            _heading("Couldn't reach some of your software sources")
+            _heading("Some software sources could not be checked")
         _heading(
             "Carrying on. For these, the details already saved on this computer "
             "are used instead."
         )
 
     rc = _upgrade(args, no_refresh=rc != 0)
+    if _must_stop():
+        # Nothing more to say or do. The code is zypper's own answer, because
+        # it may have been too far along to stop and have finished after all.
+        return 0 if rc in _OK_EXITS else rc
     if rc not in _OK_EXITS and missing:
         _heading(_stopped_by(missing))
     if rc not in _OK_EXITS and "ZYPP_CONF" in os.environ:
-        # The upgrade's own output cannot be read here (it goes straight to
-        # the terminal, which the user may be typing into), so this cannot
-        # tell whether slow servers were the cause. It only says what to try
-        # if they were.
+        # Whether slow servers were the cause is not known: the dup's output is
+        # not examined. This only says what to try if they were.
         _heading(_SLOW_SERVERS_HINT)
     if rc not in _OK_EXITS:
         return rc
@@ -485,17 +672,9 @@ def _refresh_and_upgrade(args: list[str], *, cleanup: bool) -> int:
     return 0
 
 
-def _exit_on_sigterm(_signum, _frame) -> None:
-    """Turn a SIGTERM into an ordinary unwind.
-
-    Default handling would kill this process outright, part way through
-    whatever zypper is doing and with no chance to say so. Ctrl-C, which is
-    what the Cancel button actually sends, already arrives as KeyboardInterrupt
-    and needs nothing.
-    """
-    raise SystemExit(143)  # 128 + SIGTERM, the shell's convention
-
-
 if __name__ == "__main__":
-    signal.signal(signal.SIGTERM, _exit_on_sigterm)
+    signal.signal(signal.SIGINT, _on_stop)
+    signal.signal(signal.SIGTERM, _on_stop)
+    # Inherited by every command started here, which is the point.
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
     sys.exit(main())

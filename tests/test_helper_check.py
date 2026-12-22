@@ -101,7 +101,7 @@ def test_main_retries_then_succeeds(monkeypatch, main_env):
     )
 
     monkeypatch.setattr(helper_check, "_refresh", fake_refresh)
-    monkeypatch.setattr(helper_check.sources, "check_zypper", lambda: next(results))
+    monkeypatch.setattr(helper_check.sources, "check_zypper", lambda _options: next(results))
 
     assert helper_check.main() == 0
     status = main_env["written"]["status"]
@@ -117,7 +117,7 @@ def _always_locked(monkeypatch):
     monkeypatch.setattr(
         helper_check.sources,
         "check_zypper",
-        lambda: sources.ZypperResult(
+        lambda _options: sources.ZypperResult(
             error="System management is locked by pid 5899", locked=True
         ),
     )
@@ -169,7 +169,7 @@ def test_main_does_not_retry_non_lock_errors(monkeypatch, main_env):
     monkeypatch.setattr(
         helper_check.sources,
         "check_zypper",
-        lambda: sources.ZypperResult(error="Repository 'foo' is invalid.", locked=False),
+        lambda _options: sources.ZypperResult(error="Repository 'foo' is invalid.", locked=False),
     )
     monkeypatch.setattr(
         helper_check.time, "sleep", lambda s: pytest.fail("should not sleep/retry")
@@ -197,7 +197,7 @@ def test_a_source_that_could_not_be_reached_is_recorded(monkeypatch, main_env):
     monkeypatch.setattr(
         helper_check.sources,
         "check_zypper",
-        lambda: sources.ZypperResult(
+        lambda _options: sources.ZypperResult(
             packages=[sources.Package(name="bash", action=sources.Action.UPGRADE)]
         ),
     )
@@ -223,7 +223,7 @@ def test_a_question_from_the_solver_is_not_turned_into_a_failed_check(
     monkeypatch.setattr(
         helper_check.sources,
         "check_zypper",
-        lambda: sources.ZypperResult(needs_decision=True),
+        lambda _options: sources.ZypperResult(needs_decision=True),
     )
 
     assert helper_check.main() == 0
@@ -236,7 +236,7 @@ def test_a_question_from_the_solver_is_not_turned_into_a_failed_check(
 def test_nothing_is_recorded_when_the_refresh_worked(monkeypatch, main_env):
     monkeypatch.setattr(helper_check, "_refresh", lambda env=None: (None, False, "all fine"))
     monkeypatch.setattr(
-        helper_check.sources, "check_zypper", lambda: sources.ZypperResult()
+        helper_check.sources, "check_zypper", lambda _options: sources.ZypperResult()
     )
 
     assert helper_check.main() == 0
@@ -314,7 +314,7 @@ def test_a_check_runs_as_usual_for_anybody_elses_lock(monkeypatch, main_env):
     )
     monkeypatch.setattr(helper_check, "_refresh", lambda env=None: (None, False, ""))
     monkeypatch.setattr(
-        helper_check.sources, "check_zypper", lambda: sources.ZypperResult()
+        helper_check.sources, "check_zypper", lambda _options: sources.ZypperResult()
     )
 
     assert helper_check.main() == 0
@@ -343,7 +343,7 @@ def test_the_scheduled_check_tests_speed_once_even_across_lock_retries(
     results = iter(
         [sources.ZypperResult(error="locked", locked=True), sources.ZypperResult()]
     )
-    monkeypatch.setattr(helper_check.sources, "check_zypper", lambda: next(results))
+    monkeypatch.setattr(helper_check.sources, "check_zypper", lambda _options: next(results))
     assert helper_check.main() == 0
     assert main_env["speed_tests"]["n"] == 1
 
@@ -416,3 +416,53 @@ def test_other_failed_refreshes_are_not_repeated(monkeypatch, env, output):
     )
     helper_check._refresh_skipping_slow(env)
     assert calls == [env]
+
+
+def test_the_options_that_change_the_list_reach_the_dry_run(monkeypatch, main_env):
+    asked = []
+    monkeypatch.setattr(helper_check, "_refresh", lambda env=None: (None, False, ""))
+    monkeypatch.setattr(
+        helper_check.sources,
+        "check_zypper",
+        lambda options: asked.append(options) or sources.ZypperResult(),
+    )
+    monkeypatch.setattr(
+        helper_check.sys,
+        "argv",
+        ["check", "--allow-slow-mirrors", "--allow-vendor-change", "--no-recommends"],
+    )
+    assert helper_check.main() == 0
+    assert asked == [["--allow-vendor-change", "--no-recommends"]]
+    # Written down, so the window can tell whose options the list is for.
+    assert main_env["written"]["status"].solver_args == asked[0]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--force-resolution"],
+        ["-y"],
+        ["--root", "/x"],
+        ["--allow-vendor-change", "--allow-vendor-change"],
+        ["--allow-vendor-change", "--allow-slow-mirrors"],
+    ],
+)
+def test_no_other_option_is_accepted(monkeypatch, main_env, args):
+    """The check needs no password, so it takes a fixed list and no more."""
+    monkeypatch.setattr(helper_check.sys, "argv", ["check", *args])
+    assert helper_check.main() == 2
+    assert "status" not in main_env["written"]
+
+
+def test_a_second_check_uses_the_first_one_s_speed_test(monkeypatch, main_env):
+    tests = []
+    fast = helper_check.mirrorspeed.SpeedTest({"http://a/": 10_000_000})
+    monkeypatch.setattr(
+        helper_check.mirrorspeed, "run_speed_test", lambda: tests.append(1) or fast
+    )
+    monkeypatch.setattr(helper_check.mirrorspeed, "zypp_config", lambda minimum: "")
+    monkeypatch.setattr(helper_check, "_refresh", lambda env=None: (None, False, ""))
+    monkeypatch.setattr(helper_check.sources, "check_zypper", _ok)
+    assert helper_check.main() == 0
+    assert helper_check.main() == 0
+    assert tests == [1]

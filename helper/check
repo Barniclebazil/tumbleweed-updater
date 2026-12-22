@@ -52,6 +52,7 @@ from tumbleweed_updater import (  # noqa: E402
     sources,
     statusfile,
 )
+from tumbleweed_updater.dupargs import SOLVER_FLAGS  # noqa: E402
 from tumbleweed_updater.paths import HELPER_RUN_UPDATE, resolve_helper  # noqa: E402
 from tumbleweed_updater.sources import UpdateStatus  # noqa: E402
 
@@ -131,6 +132,7 @@ def _refresh_skipping_slow(
             "check: a download timed out; trying once more without skipping "
             "slow servers\n"
         )
+        mirrorspeed.forget()
         return _refresh({})
     return result
 
@@ -157,14 +159,19 @@ def _failed_sources(refresh_output: str) -> list[tuple[str, str]]:
 
 
 def main() -> int:
-    # One option at most, matched whole. polkit's exec.path annotation pins the
+    # A short fixed list, matched whole. polkit's exec.path annotation pins the
     # program but never its argv, so anything else is refused rather than
-    # parsed. The scheduled run passes nothing, so it always skips slow
-    # servers: it runs as root from a timer and cannot read the user's
-    # preference. The GUI passes the option when the Settings tickbox is off.
+    # parsed: this app's own option first, then the options that change which
+    # packages a dry run picks, each at most once. The scheduled run passes
+    # nothing, since it runs as root from a timer and cannot read the user's
+    # preferences: it always skips slow servers, and the window checks again if
+    # its list was worked out with other options (UpdateStatus.solver_args).
     # (An older --no-wait-for-packagekit is refused like anything else:
     # waiting for the lock is simply what this does.)
-    if sys.argv[1:] not in ([], [mirrorspeed.ALLOW_SLOW_MIRRORS]):
+    args = sys.argv[1:]
+    allow_slow = args[:1] == [mirrorspeed.ALLOW_SLOW_MIRRORS]
+    solver_args = args[1:] if allow_slow else args
+    if set(solver_args) - SOLVER_FLAGS or len(set(solver_args)) < len(solver_args):
         sys.stderr.write(
             "check: refusing unrecognised option(s): "
             + " ".join(sys.argv[1:])
@@ -179,12 +186,12 @@ def main() -> int:
         )
         return 0
 
-    # Once, before the lock loop: the answer does not change between attempts,
-    # and the test takes a few seconds.
-    if sys.argv[1:]:
+    # Once, before the lock loop: the answer does not change between attempts.
+    # Usually the last test's result, which is good for a day.
+    if allow_slow:
         speed = mirrorspeed.SpeedTest()
     else:
-        speed = mirrorspeed.run_speed_test()
+        speed = mirrorspeed.speed_for_a_check()
 
     attempts = 0
     refresh_error: str | None = None
@@ -204,7 +211,7 @@ def main() -> int:
             refresh_error, refresh_locked, refresh_output = _refresh_skipping_slow(
                 extra_env
             )
-        zypper = sources.check_zypper()
+        zypper = sources.check_zypper(solver_args)
 
         still_locked = zypper.error is not None and (zypper.locked or refresh_locked)
         if not still_locked or attempts >= _LOCK_MAX_ATTEMPTS:
@@ -245,6 +252,7 @@ def main() -> int:
     status = UpdateStatus(
         zypper=zypper,
         snapshots_ok=_snapshots_ok(),
+        solver_args=solver_args,
         generated=datetime.datetime.now(datetime.timezone.utc).isoformat(
             timespec="seconds"
         ),

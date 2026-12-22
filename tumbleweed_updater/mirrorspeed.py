@@ -56,6 +56,12 @@ TEST_SECONDS = 2.5
 MIN_SAMPLE = 256_000
 # The real list names four distinct mirrors; the code does not trust it to.
 MAX_SERVERS = 8
+# A test reads up to 2 MB from each server. Before an update that is nothing,
+# and it is always done, on the connection as it is then. A check runs every
+# few hours, so it uses the last result for a day, as long as the computer is
+# still on the same network. In /run, where only root can write.
+RESULT_FILE = "/run/tumbleweed-updater-speed.json"
+RESULT_GOOD_FOR = 24 * 3600
 _USER_AGENT = "tumbleweed-updater-speed-test"
 
 # Below this the connection itself is slow, and a minimum risks dropping every
@@ -291,6 +297,79 @@ def _run_speed_test(fetch_text, timer) -> SpeedTest:
         t.join(max(0.0, deadline - time.monotonic()))
     for base in servers:
         test.servers[base] = results.get(base)
+    return test
+
+
+# --- Remembering ------------------------------------------------------------
+
+
+def network_id(proc: str = "/proc/net") -> str | None:
+    """Something that differs between networks, or None if it cannot be told.
+
+    The router's hardware address, because its IP address is the same in half
+    the homes there are. A connection without one (a VPN, a mobile modem) gives
+    None, and is tested every time.
+    """
+    try:
+        with open(os.path.join(proc, "route"), encoding="ascii") as fh:
+            routes = [line.split() for line in fh][1:]
+        with open(os.path.join(proc, "arp"), encoding="ascii") as fh:
+            arp = [line.split() for line in fh][1:]
+        for iface, dest, gateway, *_ in routes:
+            if dest != "00000000" or gateway == "00000000":
+                continue
+            # The kernel writes the address as one little-endian number.
+            ip = ".".join(str(b) for b in reversed(bytes.fromhex(gateway)))
+            for row in arp:
+                if row[0] == ip and row[-1] == iface and row[3] != "00:00:00:00:00:00":
+                    return f"{iface} {row[3]}"
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def remember(test: SpeedTest) -> None:
+    """Keep *test* for later checks. One that measured nothing is not kept."""
+    network = network_id()
+    if network is None or test.fastest is None:
+        return
+    data = {"time": time.time(), "network": network, "servers": test.servers}
+    tmp = f"{RESULT_FILE}.{os.getpid()}"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        os.replace(tmp, RESULT_FILE)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+
+
+def forget() -> None:
+    """Drop the remembered test, because a download has just timed out."""
+    with contextlib.suppress(OSError):
+        os.unlink(RESULT_FILE)
+
+
+def remembered() -> SpeedTest | None:
+    """The last test, if it is recent and from this network."""
+    try:
+        with open(RESULT_FILE, encoding="utf-8") as fh:
+            data = json.load(fh)
+        age = time.time() - data["time"]
+        if not 0 <= age < RESULT_GOOD_FOR or data["network"] != network_id():
+            return None
+        servers = {str(k): int(v) if v else None for k, v in data["servers"].items()}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+    return SpeedTest(servers)
+
+
+def speed_for_a_check() -> SpeedTest:
+    """The remembered test, or a new one."""
+    test = remembered()
+    if test is None:
+        test = run_speed_test()
+        remember(test)
     return test
 
 

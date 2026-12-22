@@ -229,7 +229,7 @@ def test_after_the_last_package_the_bar_creeps_on_by_the_clock(app, monkeypatch)
     assert runner.cancel() is True
     assert not runner._creep.isActive()
     assert _wait(lambda: done != [])
-    assert seen[-1] == ("Stopping the update", 0, 0)
+    assert seen[-1] == (runner_module.STOPPING, 0, 0)
 
 
 def test_another_step_is_named_and_shows_a_moving_bar(app):
@@ -286,7 +286,7 @@ def test_cancelling_stops_the_bar_moving(app):
     assert runner.cancel() is True
     assert _wait(lambda: done != [])
 
-    assert seen[-1] == ("Stopping the update", 0, 0)
+    assert seen[-1] == (runner_module.STOPPING, 0, 0)
     assert not any("installing 2 of 2" in text for text, _v, _m in seen)
 
 
@@ -440,3 +440,33 @@ def test_succeeded_names_the_steps_that_finished(app):
     assert _wait(lambda: results != [])
     assert results[0][0] is False
     assert runner.succeeded == {"zypper"}
+
+
+@pytest.mark.parametrize("option", ["--dry-run", "--download=only"])
+def test_a_run_that_installs_nothing_does_not_claim_to_have_updated(app, option):
+    runner = UpdateRunner(TerminalWidget())
+    done = []
+    runner.finished.connect(lambda ok, msg: done.append((ok, msg)))
+    step = runner.build_queue(do_zypper=True, dup_args=[option])[0]
+    step.argv = ["/bin/true", option]
+    runner.start([step])
+    assert _wait(lambda: done != [])
+    assert done == [(True, "Finished. No system packages were installed.")]
+
+
+def test_only_the_system_update_promises_to_finish_the_package(app):
+    for kind, text in (
+        ("zypper", runner_module.STOPPING_ZYPPER),
+        ("flatpak-user", runner_module.STOPPING),
+    ):
+        term = TerminalWidget()
+        runner = UpdateRunner(term)
+        seen = _progress_of(runner)
+        done = []
+        runner.finished.connect(lambda ok, msg: done.append(ok))
+        script = "echo READY; exec sleep 20"
+        runner.start([Step("x", ["/bin/sh", "-c", script], kind=kind)])
+        assert _wait(lambda: "READY" in term.buffer_text())
+        assert runner.cancel()
+        assert seen[-1] == (text, 0, 0)
+        assert _wait(lambda: done != [])

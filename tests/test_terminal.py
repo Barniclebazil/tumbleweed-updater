@@ -261,3 +261,55 @@ def test_every_character_is_exactly_one_whole_cell_wide(app):
         font = build_terminal_font("", size)
         advance = QFontMetricsF(font).horizontalAdvance("M" * 40) / 40
         assert abs(advance - round(advance)) < 0.02, (size, advance)
+
+
+def _lines(term):
+    return [line.strip() for line in term.buffer_text().splitlines() if line.strip()]
+
+
+@pytest.mark.parametrize("count", [5, 24, 60])
+def test_a_shorter_window_loses_no_lines(app, count):
+    """The package list comes back after a run and takes half the height. pyte
+    then dropped the lines at the top of the screen, which after a failure are
+    the ones that say why."""
+    term = TerminalWidget()
+    term.resize(600, 500)
+    expected = [f"line {n:02d}" for n in range(count)]
+    term.feed("".join(f"{line}\r\n" for line in expected).encode())
+    for height in (200, 90, 500, 200):
+        term.resize(600, height)
+        term._screen.resize(*term.grid_size())
+        assert _lines(term) == expected
+
+
+def test_output_after_a_resize_goes_on_below(app):
+    term = TerminalWidget()
+    term._screen.resize(20, 80)
+    term.feed(b"".join(b"line %02d\r\n" % n for n in range(18)))
+    term._screen.resize(6, 80)
+    term.feed(b"after\r\n")
+    assert _lines(term)[-2:] == ["line 17", "after"]
+
+
+def test_a_resize_with_the_cursor_high_up_keeps_what_comes_next(app):
+    term = TerminalWidget()
+    term._screen.resize(20, 80)
+    term.feed(b"".join(b"line %02d\r\n" % n for n in range(18)) + b"\x1b[2;1H")
+    term._screen.resize(6, 80)
+    assert term._screen.cursor.y >= 0
+    term.feed(b"AFTER")
+    assert "AFTER" in term.buffer_text()
+
+
+def test_the_terminal_is_not_handed_on_to_other_programs(app):
+    """Restarting the app replaces the process, and a terminal it still held
+    without reading froze the update."""
+    sess = PtySession()
+    done = []
+    sess.finished.connect(done.append)
+    sess.start(["/bin/sleep", "20"])
+    assert os.get_inheritable(sess._fd) is False
+    sess.interrupt()
+    if not _pump_until(lambda: done != [], 1000):
+        sess.terminate()
+        assert _pump_until(lambda: done != [])

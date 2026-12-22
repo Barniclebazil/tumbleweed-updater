@@ -194,7 +194,7 @@ def describe_holder(
     if holder_is_packagekit(holder):
         return f"PackageKit is using the package system (pid {pid})"
     if holder_is_ours(holder, ours, proc):
-        return "this application's own update check is using the package system"
+        return "this app's own update check is using the package system"
     return f"the package lock is held by {name} (pid {pid})"
 
 
@@ -243,7 +243,7 @@ def wait_for_lock(
         if now >= deadline:
             if mine:
                 return False, (
-                    "This application's own update check was still using the "
+                    "This app's own update check was still using the "
                     f"package system after {timeout_s:.0f}s"
                 )
             return False, (
@@ -258,7 +258,7 @@ def wait_for_lock(
         if holder is None:
             waited = time.monotonic() - started
             who = (
-                "This application's own update check"
+                "This app's own update check"
                 if mine
                 else "PackageKit"
             )

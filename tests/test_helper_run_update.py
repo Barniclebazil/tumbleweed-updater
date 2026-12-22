@@ -21,10 +21,14 @@ def ran(monkeypatch):
     calls = []
     monkeypatch.setattr(helper_run_update, "_run", lambda argv: calls.append(argv) or 7)
 
+    monkeypatch.setattr(
+        helper_run_update, "_run_firmware", lambda argv: calls.append(argv) or 7
+    )
+
     def forbidden(*_a, **_k):
         raise AssertionError("not for Flatpak mode")
 
-    monkeypatch.setattr(helper_run_update, "_run_teed", forbidden)
+    monkeypatch.setattr(helper_run_update, "_run_zypper", forbidden)
     monkeypatch.setattr(helper_run_update.packagekit, "lock_holder", forbidden)
     monkeypatch.setattr(helper_run_update.packagekit, "wait_for_lock", forbidden)
     # main() writes to os.environ directly; give it a copy to scribble on.
@@ -119,7 +123,9 @@ def test_firmware_takes_nothing_from_the_caller(monkeypatch, ran, capsys, extra)
 
 
 def test_firmware_with_nothing_left_to_install_is_not_a_failure(monkeypatch, ran):
-    monkeypatch.setattr(helper_run_update, "_run", lambda argv: ran.append(argv) or 2)
+    monkeypatch.setattr(
+        helper_run_update, "_run_firmware", lambda argv: ran.append(argv) or 2
+    )
     assert _main(monkeypatch, "--firmware") == 0
 
 
@@ -129,10 +135,8 @@ def test_firmware_later_in_the_arguments_is_not_firmware_mode(monkeypatch, ran):
 
 
 def test_firmware_without_fwupdmgr_says_so(monkeypatch, capsys):
-    def missing(argv):
-        raise FileNotFoundError(argv[0])
-
-    monkeypatch.setattr(helper_run_update, "_run", missing)
+    # What _relay() answers for a program that is not there.
+    monkeypatch.setattr(helper_run_update, "_run_firmware", lambda argv: 127)
     monkeypatch.setattr(helper_run_update.os, "environ", dict(helper_run_update.os.environ))
     assert _main(monkeypatch, "--firmware") == 127
     assert "fwupdmgr is not installed" in capsys.readouterr().err

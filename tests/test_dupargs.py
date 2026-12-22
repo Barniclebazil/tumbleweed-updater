@@ -57,10 +57,10 @@ def test_helper_refuses_a_rejected_option_before_running_zypper(monkeypatch, cap
 def test_helper_passes_allowed_options_through(monkeypatch):
     ran = []
     monkeypatch.setattr(helper_run_update, "_run", lambda argv: ran.append(argv) or 0)
-    # The refresh goes through _run_teed, which echoes zypper's output as it
-    # arrives and keeps a copy for naming unreachable sources.
+    # The refresh and the dup go through _run_zypper, which echoes zypper's
+    # output as it arrives and keeps a copy for naming unreachable sources.
     monkeypatch.setattr(
-        helper_run_update, "_run_teed", lambda argv: (ran.append(argv), (0, ""))[1]
+        helper_run_update, "_run_zypper", lambda argv: (ran.append(argv), (0, ""))[1]
     )
     monkeypatch.setattr(
         "sys.argv", ["run-update", "--cleanup", "-y", "--download", "in-advance"]
@@ -73,8 +73,11 @@ def test_helper_passes_allowed_options_through(monkeypatch):
 
 
 def test_helper_treats_reboot_and_restart_exits_as_success(monkeypatch):
-    monkeypatch.setattr(helper_run_update, "_run_teed", lambda argv: (0, ""))
-    monkeypatch.setattr(helper_run_update, "_run", lambda argv: 102)
+    monkeypatch.setattr(
+        helper_run_update,
+        "_run_zypper",
+        lambda argv: (102 if "dup" in argv else 0, ""),
+    )
     monkeypatch.setattr("sys.argv", ["run-update"])
     assert helper_run_update.main() == 0
 
@@ -96,12 +99,13 @@ def _record_runs(monkeypatch, refresh_rc: int, refresh_output: str = "", dup_rc=
     ran = []
     monkeypatch.setattr(
         helper_run_update,
-        "_run_teed",
-        lambda argv: (ran.append(argv), (refresh_rc, refresh_output))[1],
+        "_run_zypper",
+        lambda argv: (
+            ran.append(argv),
+            (dup_rc, "") if "dup" in argv else (refresh_rc, refresh_output),
+        )[1],
     )
-    monkeypatch.setattr(
-        helper_run_update, "_run", lambda argv: ran.append(argv) or dup_rc
-    )
+    monkeypatch.setattr(helper_run_update, "_run", lambda argv: ran.append(argv) or 0)
     monkeypatch.setattr(helper_run_update, "_missing_sources", lambda out: ["VLC"])
     return ran
 
@@ -185,7 +189,7 @@ def test_the_warning_is_generic_when_no_source_can_be_named(monkeypatch, capsys)
 
     assert helper_run_update.main() == 0
     assert ran[1] == ["zypper", "--no-refresh", "dup"]
-    assert "some of your software sources" in capsys.readouterr().out.lower()
+    assert "some software sources could not be checked" in capsys.readouterr().out.lower()
 
 
 def test_the_refresh_still_runs_on_a_terminal():
@@ -195,7 +199,7 @@ def test_the_refresh_still_runs_on_a_terminal():
     prompt that ends without a newline (the GPG key question a refresh can
     raise) would sit in the buffer unseen while the app looked hung.
     """
-    rc, output = helper_run_update._run_teed(
+    rc, output = helper_run_update._run_zypper(
         ["/bin/sh", "-c", "test -t 1 && echo yes || echo no"]
     )
     assert rc == 0
@@ -203,7 +207,7 @@ def test_the_refresh_still_runs_on_a_terminal():
 
 
 def test_the_refresh_output_is_captured_without_waiting_for_a_newline():
-    rc, output = helper_run_update._run_teed(
+    rc, output = helper_run_update._run_zypper(
         ["/bin/sh", "-c", "printf 'trust always? [r/t/a]: '; exit 4"]
     )
     assert rc == 4
@@ -211,7 +215,7 @@ def test_the_refresh_output_is_captured_without_waiting_for_a_newline():
 
 
 def test_a_missing_zypper_does_not_raise_out_of_the_refresh():
-    rc, output = helper_run_update._run_teed(["/definitely/not/here"])
+    rc, output = helper_run_update._run_zypper(["/definitely/not/here"])
     assert rc == 127
     assert output == ""
 

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import replace
-from datetime import date, datetime, timedelta, timezone
-from functools import partial
+from datetime import date, timedelta
 
-from PySide6.QtCore import QFileSystemWatcher, QObject, QProcess, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QIcon, QKeySequence, QPalette, QShortcut
+from PySide6.QtCore import QFileSystemWatcher, QProcess, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
@@ -28,11 +28,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import APP_NAME, __version__, dialogs
+from . import APP_NAME, __version__, dialogs, restart, updatelist, wording
+from .banner import Banner, Do, Facts, decide, question_put_off
+from .bannerbox import BannerBox
 from .icons import error_icon, idle_icon, updates_icon, window_icon
 from .konsole import watched_paths as konsole_paths
-from .privileged import is_plain
+from .privileged import is_plain, session_is_active
 from .repos import list_repos
+from .runlog import RunLog, log_dir
 from .runner import UpdateRunner
 from .settings import (
     DEFER_QUESTION,
@@ -41,455 +44,35 @@ from .settings import (
     appearance_from_prefs,
     dup_args_from_prefs,
     interactive_dup_args,
+    solver_args_from_prefs,
 )
 from .settingsdialog import SettingsDialog
 from .snapshotsdialog import SnapshotsDialog
-from .sources import NEEDS_A_DECISION, Action, UpdateStatus, human_bytes
+from .sources import UpdateStatus, human_bytes
 from .statusfile import read as read_status
 from .termthemes import KONSOLE, Appearance
 from .terminal import TerminalWidget
 from .tray import TrayState
 from .workers import FirmwareChecker, FlatpakChecker, LockWaiter
 
-# Two looks for the one banner, and the rule for choosing is whether something
-# is wrong with this computer. Orange says so. Everything else - a statement of
-# fact like "VLC is switched off", and a source that cannot be reached at the
-# moment - is written in the window's own text, because an orange bar tells a
-# user their machine is in trouble when it is not.
-#
-# The warning rules are scoped by object name because a plain "background: ..."
-# on the banner cascades into the button inside it, which then loses every
-# trace of being a button and reads as a line of text. The plain variant wants
-# exactly that cascade to stay out of the way, so it sets nothing but the
-# background and lets the button keep the theme's own look.
-_BANNER_STYLES = {
-    # Dark text, not white: white on this orange measures 2.8:1, under the
-    # 4.5:1 that normal-sized text needs to be read comfortably, and #232629
-    # (Breeze's own dark grey) measures 5.4:1. The orange stays, because the
-    # orange is what says something is wrong.
-    "warning": """
-        #banner { background: #f67400; color: #232629; border-radius: 4px; }
-        #banner QLabel { color: #232629; }
-        #banner QPushButton {
-            background: rgba(255, 255, 255, 0.28);
-            color: #232629;
-            border: 1px solid rgba(35, 38, 41, 0.6);
-            border-radius: 3px;
-            padding: 4px 12px;
-        }
-        #banner QPushButton:hover { background: rgba(255, 255, 255, 0.45); }
-        #banner QPushButton:disabled {
-            color: rgba(35, 38, 41, 0.5);
-            border-color: rgba(35, 38, 41, 0.3);
-        }
-    """,
-    # No box, no colour, nothing overridden: the text sits in the window like
-    # any other sentence and the button keeps the theme's own look. This is
-    # what a software source being briefly unreachable gets. It is somebody
-    # else's server having a bad day, the update has a way round it, and
-    # dressing that up as an alert is what made a routine problem look like a
-    # broken computer.
-    "plain": """
-        #banner { background: transparent; color: palette(text); }
-    """,
-}
-
-# Room around the orange box; the plain text lines up with the headline above
-# it instead.
-_BANNER_MARGINS = {"warning": (8, 6, 8, 6), "plain": (0, 2, 0, 2)}
-
 # The mark beside the headline, in pixels: about the height of the headline and
 # the line under it together.
 _MARK_SIZE = 36
-
-# The window's own update button. It always carries this label; see
-# _update_buttons() for why it no longer changes.
-_UPDATE_BUTTON_TEXT = "Update now…"
-
-# Headline and tray tooltip when the check stopped at a question from the
-# solver (ZypperResult.needs_decision). The same words in both places so the
-# panel and the window cannot disagree.
-_WAITING_FOR_A_CHOICE = "Updates are waiting for a choice from you"
-
-# Follows sources.NEEDS_A_DECISION in the banner. That text is shared with
-# sources.py and says nothing about putting the question off, which only the
-# window can do.
-_PUT_OFF_A_QUESTION = "To decide later, choose when to be reminded."
-# The banner once the question has been put off: one line, no buttons, and the
-# way back to it is the update button, which stays live.
-_DEFERRED_QUESTION = (
-    "Some updates are waiting for a decision from you. Press Update now when "
-    "you are ready to make it."
-)
-
-# What the window says when a check failed and nothing more specific is known.
-# The reason, in zypper's or a helper's own words, goes in the banner's tooltip
-# rather than its text.
-_CHECK_FAILED = (
-    "The update check could not finish. Nothing on this computer has changed. "
-    "Try Check now again later."
-)
-# The tray tooltip and the headline for the same thing.
-_COULD_NOT_CHECK = "Could not check for updates"
-# Likewise for nothing to do: the tray once said "Up to date" here.
-_UP_TO_DATE = "Your system is up to date"
-
-
-def _count(n: int, singular: str, plural: str | None = None) -> str:
-    """A number with the word that goes with it: "1 update", "12 updates"."""
-    return f"{n} {singular if n == 1 else (plural or singular + 's')}"
-
-
-# How long a source has to have been unreachable before the window stops
-# calling it a passing problem. Three days: long enough that "try again
-# tomorrow" has been tried and did not work, short enough to be useful.
-_STALE_SOURCE_DAYS = 3
-
-
-def _missing_sources_text(failed, total: int, since=None) -> str:
-    """The notice for software sources that could not be reached.
-
-    Written for someone who has never heard of a repository: what happened,
-    what it means for the programs that came from the source, and whether it is
-    their problem to fix. The user sees the source's display name; the alias
-    stays internal.
-
-    It says the source was left out "when checking for updates", which is the
-    literal truth. Nothing has been left out of an *update* at this point: no
-    update has run. The check refreshed every source, this one failed, zypper
-    skipped it, and the dry run then counted what the rest had to offer.
-
-    Nor is there anything to press. The update itself needs no help getting
-    past this: helper/run-update refreshes first and then runs the dup with
-    --no-refresh, so the details already on this computer stand in for the
-    source that is missing and the upgrade goes ahead.
-
-    *since* is the day the oldest of these sources was first found unreachable,
-    or None if that is not known. Past _STALE_SOURCE_DAYS it stops being
-    somebody else's bad afternoon and the closing sentence says so, because by
-    then the only thing that will help is changing the source.
-    """
-    names = [name for _alias, name in failed]
-    if len(names) == 1:
-        opening = (
-            "This application could not reach the software source "
-            f'"{names[0]}", so its updates were not included in this check.'
-        )
-        theirs = f'"{names[0]}"'
-        again = "it can be reached again"
-    else:
-        opening = (
-            f"This application could not reach {len(names)} of your software "
-            f"sources ({', '.join(names)}), so their updates were not included "
-            "in this check."
-        )
-        theirs = "those software sources"
-        again = "they can be reached again"
-    # *total* counts the Flatpak updates too, so this says where the list came
-    # from without claiming it all came from the other software sources.
-    if total == 1:
-        rest = "Everything else was checked as usual and found the update below."
-    elif total:
-        rest = (
-            f"Everything else was checked as usual and found the {total} "
-            "updates below."
-        )
-    else:
-        rest = "Everything else was checked as usual."
-    return (
-        f"{opening} {rest} Programs installed from {theirs} keep working, but "
-        f"will not get updates until {again}. " + _closing(names, since)
-    )
-
-
-def _closing(names: list[str], since) -> str:
-    """The last sentence of the notice: wait, or do something about it."""
-    if since is None or (date.today() - since).days < _STALE_SOURCE_DAYS:
-        return "This is usually temporary, so try again tomorrow."
-    one = len(names) == 1
-    subject = "It" if one else "They"
-    verb = "has" if one else "have"
-    pronoun = "it" if one else "them"
-    working = "a working address for it" if one else "working addresses for them"
-    return (
-        f"{subject} {verb} not been reachable since {_day(since)}, so the "
-        f"problem is unlikely to fix itself. Find {working}, or remove "
-        f"{pronoun}, in YaST → Software Repositories."
-    )
-
-
-def _stuck_sources_text(failed, since, *, can_choose: bool = False) -> str:
-    """The notice when the check could not work anything out at all.
-
-    NEEDS_A_DECISION on its own names no cause, because sources.py has only the
-    solver's behaviour to go on. Here the window also knows which source went
-    missing and when, so it can say the thing that is actually true and name
-    the way out.
-
-    *can_choose* is set when the solver stopped at a question rather than
-    failing outright. The update button is live then, and answering in the
-    terminal - keeping what is installed, say - is what someone at a terminal
-    running `sudo zypper dup` would do, so the notice says it can be done here.
-    """
-    names = [name for _alias, name in failed]
-    one = len(names) == 1
-    if one:
-        subject = f'The software source "{names[0]}" cannot be reached'
-        them, they = "it", "it"
-        been = "It has"
-        working = "a working address for it"
-    else:
-        subject = (
-            f"{len(names)} of your software sources ({', '.join(names)}) "
-            "cannot be reached"
-        )
-        them, they = "them", "they"
-        been = "They have"
-        working = "working addresses for them"
-    aged = f" {been} not been reachable since {_day(since)}." if since else ""
-    choose = (
-        " You can also press Update now and choose in the terminal what "
-        f"happens to the programs that came from {them}."
-        if can_choose
-        else ""
-    )
-    return (
-        "The list of updates could not be worked out, so nothing has been "
-        f"installed. {subject}, and the details about {them} saved on this "
-        "computer are no longer enough to work out the updates without "
-        f"{them}.{aged} Find {working}, or remove {them}, in YaST → Software "
-        f"Repositories, or wait until {they} can be reached again.{choose}"
-    )
-
-
-def _locked_text(count: int, checked: str) -> str:
-    """What to say when the check could not get at the package system.
-
-    zypper's own words for this are "System management is locked by the
-    application with pid 38917 (zypper). Close this application before trying
-    again", and helper/check wraps them in a count of its automatic attempts.
-    Every part of that breaks the house rule, and the pid it names is usually
-    one of ours - this application's own upgrade, or its own check. The
-    terminal still has the real thing when an upgrade is running.
-    """
-    opening = (
-        "The update check could not run because another program was using the "
-        "package system."
-    )
-    if count:
-        # Not "and nothing has changed since": the other program may have been
-        # installing something, so the window cannot know that.
-        which = (
-            "The update below was"
-            if count == 1
-            else f"The {count} updates below were"
-        )
-        return f"{opening} {which} found by the last check, {checked}."
-    return (
-        f"{opening} Press Wait for it and retry to check again when it has "
-        "finished."
-    )
-
-
-def _day(day) -> str:
-    """A date the way the user writes one."""
-    return day.strftime("%d/%m/%Y")
-
-
-def _next_reminder(day) -> str:
-    """Headline and tray tooltip while the check is put off.
-
-    In the words of the buttons that put it off ("Remind me tomorrow"), and
-    true: the scheduled checks still run, and only the reminding waits.
-    """
-    return f"Next reminder on {_day(day)}"
-
-
-def _deferred_sources_text(failed: list[tuple[str, str]]) -> str:
-    """The banner while the check is put off: one line, no buttons.
-
-    The full explanation is the right thing to read once and the wrong thing to
-    keep reading after deciding to ignore it. The headline carries the date;
-    this says which source it was about.
-    """
-    names = [name for _alias, name in failed]
-    subject = (
-        f'The software source "{names[0]}"'
-        if len(names) == 1
-        else f"{len(names)} of your software sources ({', '.join(names)})"
-    )
-    return f"{subject} could not be reached."
-
-
-def _is_stuck(z) -> bool:
-    """Did the check work nothing out because a source is unreachable?
-
-    A check that failed, or stopped at a question, while a source was
-    unreachable and with no list and no held lock. It is the one situation the
-    update cannot get itself past, so nothing in the window may hide it.
-    """
-    return (bool(z.error) or z.needs_decision) and bool(
-        z.failed_repos
-    ) and not (z.count or z.locked)
-
-
-def _relative_time(iso: str) -> str:
-    if not iso:
-        return "never"
-    try:
-        when = datetime.fromisoformat(iso)
-    except ValueError:
-        return "unknown"
-    if when.tzinfo is None:
-        when = when.replace(tzinfo=timezone.utc)
-    delta = datetime.now(timezone.utc) - when
-    secs = int(delta.total_seconds())
-    if secs < 90:
-        return "just now"
-    if secs < 3600:
-        return f"{_count(secs // 60, 'minute')} ago"
-    if secs < 86400:
-        return f"{_count(secs // 3600, 'hour')} ago"
-    return f"{_count(secs // 86400, 'day')} ago"
-
-
-# The kinds of change, in the order their groups are listed. Removals come
-# first: a package going away is the one thing in the list worth stopping for.
-_KIND_TITLES = (
-    (Action.REMOVE, "To be removed"),
-    (Action.DOWNGRADE, "To be downgraded"),
-    (Action.CHANGE_ARCH, "Changing architecture"),
-    (Action.INSTALL, "To be installed"),  # not "New", which is a column
-    (Action.REINSTALL, "To be reinstalled"),
-    (Action.UPGRADE, "To be updated"),
-)
-# Architectures that go without saying, on top of whichever one most of the
-# list is for (x86_64 here).
-_USUAL_ARCHES = {"noarch", ""}
-
-
-def _package_label(p, usual_arch: str) -> str:
-    if p.arch in _USUAL_ARCHES or p.arch == usual_arch:
-        return p.name
-    return f"{p.name} ({p.arch})"
-
-
-def _versions(p) -> tuple[str, str]:
-    """The Installed and New columns for one package."""
-    if p.action is Action.INSTALL:
-        return "", p.new_version
-    if p.action is Action.REMOVE:
-        return p.old_version, ""
-    return p.old_version, p.new_version
-
-
-def _add_package_rows(group: QTreeWidgetItem, packages) -> None:
-    """Add *packages* under *group*, split by kind when there is more than one.
-
-    A list that is all updates stays flat. A mixed one gets a heading per kind,
-    so a removal is not one line among hundreds of updates.
-    """
-    arches = [p.arch for p in packages if p.arch not in _USUAL_ARCHES]
-    usual_arch = max(set(arches), key=arches.count) if arches else ""
-    kinds = {p.action for p in packages}
-    for action, title in _KIND_TITLES:
-        rows = [p for p in packages if p.action is action]
-        if not rows:
-            continue
-        parent = group
-        if len(kinds) > 1:
-            parent = QTreeWidgetItem([f"{title} ({len(rows)})"])
-            group.addChild(parent)
-            parent.setFirstColumnSpanned(True)
-        for p in rows:
-            parent.addChild(QTreeWidgetItem([_package_label(p, usual_arch), *_versions(p)]))
-
 
 # How long a Flatpak and firmware check counts as fresh for refresh_extras():
 # long enough to cover the check this window started itself, whose status file
 # arrives a minute or so later, and far shorter than any check interval.
 _EXTRAS_FRESH_FOR = 300  # seconds
 
-# The firmware group's name in the list. The one place the word is explained,
-# in the user's own wording.
-_FIRMWARE_GROUP = "Firmware (the built-in software for your computer's hardware)"
-
-
-def _firmware_tooltip(u) -> str:
-    """A firmware row's tooltip: whose it is and what installing it involves."""
-    lines = [", ".join(x for x in (u.vendor, u.summary) if x)]
-    if u.needs_power:
-        lines.append("Installs only while the computer is plugged in.")
-    if u.needs_reboot:
-        lines.append("Takes effect after the computer restarts.")
-    return "\n".join(line for line in lines if line)
-
-
-class _GroupToggle(QObject):
-    """The tickbox on a group row, with the part of QCheckBox the window uses.
-
-    The rows are rebuilt on every render, so the choice lives here and is put
-    back on each new row by bind(). An explicit untick is kept for as long as
-    the group stays in the list (see _render()).
-    """
-
-    toggled = Signal(bool)
-
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self._checked = True
-        self._enabled = False
-        self.item: QTreeWidgetItem | None = None
-
-    def isChecked(self) -> bool:  # noqa: N802 (QCheckBox's name)
-        return self._checked
-
-    def setChecked(self, checked: bool) -> None:  # noqa: N802
-        checked = bool(checked)
-        changed = checked != self._checked
-        self._checked = checked
-        self._sync()
-        if changed:
-            self.toggled.emit(checked)
-
-    def isEnabled(self) -> bool:  # noqa: N802
-        return self._enabled
-
-    def setEnabled(self, enabled: bool) -> None:  # noqa: N802
-        self._enabled = bool(enabled)
-        self._sync()
-
-    def bind(self, item: QTreeWidgetItem) -> None:
-        self.item = item
-        self._sync()
-
-    def unbind(self) -> None:
-        self.item = None
-
-    def _sync(self) -> None:
-        if self.item is None:
-            return
-        tree = self.item.treeWidget()
-        blocked = tree.blockSignals(True) if tree else False
-        flags = self.item.flags() | Qt.ItemIsUserCheckable
-        if self._enabled:
-            flags |= Qt.ItemIsEnabled
-        else:
-            flags &= ~Qt.ItemIsEnabled
-        self.item.setFlags(flags)
-        self.item.setCheckState(0, Qt.Checked if self._checked else Qt.Unchecked)
-        if tree:
-            tree.blockSignals(blocked)
-
 
 class MainWindow(QMainWindow):
     stateChanged = Signal(object, str)  # TrayState, tooltip
-    # The number of updates in the list, once every part of a check is back:
-    # the package check, Flatpak and (unless switched off) firmware. What the
-    # desktop notification is decided from (app._on_updates_counted), so one
-    # check gives one notification with the whole count, never "3" and then
-    # "5" as the parts arrive.
-    updatesCounted = Signal(int)
+    # Once every part of a check is back (the package check, Flatpak and, unless
+    # switched off, firmware): the number of updates in the list, and whether
+    # the updates are waiting for the user to answer a question. The desktop
+    # notification is decided from this (app._on_updates_counted), so one check
+    # gives one notification with the whole count.
+    updatesCounted = Signal(int, bool)
     checkRequested = Signal()
     settingsApplied = Signal()  # emitted after the settings dialog is accepted
     restartRequested = Signal()  # "Restart App" clicked on the update notice
@@ -536,6 +119,8 @@ class MainWindow(QMainWindow):
         self._konsole_settle.timeout.connect(self._follow_konsole)
         self._watch_konsole(self._settings.load())
 
+        # The list _recheck_with_own_options() last acted on.
+        self._rechecked = ""
         self._has_been_shown = False
         self._flatpak = FlatpakChecker(self)
         self._flatpak.finished.connect(self._on_flatpak_result)
@@ -601,6 +186,9 @@ class MainWindow(QMainWindow):
         self._menu_btn.setPopupMode(QToolButton.InstantPopup)
         header.addWidget(self._menu_btn, 0, Qt.AlignTop)
         outer.addLayout(header)
+        # QLabel would otherwise sniff these for markup and render it.
+        self._headline.setTextFormat(Qt.PlainText)
+        self._subline.setTextFormat(Qt.PlainText)
 
         self._update_notice = QWidget()
         self._update_notice.setAttribute(Qt.WA_StyledBackground, True)
@@ -622,48 +210,9 @@ class MainWindow(QMainWindow):
         self._update_notice.hide()
         outer.addWidget(self._update_notice)
 
-        self._banner = QWidget()
-        self._banner.setObjectName("banner")  # the style rules select on this
-        self._banner.setAttribute(Qt.WA_StyledBackground, True)
-        self._banner.setStyleSheet(_BANNER_STYLES["warning"])
-        # Stacked, not side by side: these messages are a few sentences long
-        # now, and a button sitting at the end of a wrapped paragraph reads as
-        # part of the sentence rather than as something to press.
-        banner_l = QVBoxLayout(self._banner)
-        self._banner_layout = banner_l
-        banner_l.setContentsMargins(*_BANNER_MARGINS["warning"])
-        banner_l.setSpacing(6)
-        self._banner_label = QLabel()
-        self._banner_label.setWordWrap(True)
-        # These three carry zypper's and the helpers' own words. QLabel would
-        # otherwise sniff them for markup and render it.
-        for label in (self._headline, self._subline, self._banner_label):
-            label.setTextFormat(Qt.PlainText)
-        banner_l.addWidget(self._banner_label)
-        # The buttons' jobs depend on what the banner is saying, so each is
-        # wired once to a dispatcher and _show_banner() sets the rest. The two
-        # that put the check off sit to the *left* of the primary one, the way
-        # a dialog puts its lesser choices there. They only ever offer the
-        # deferral, so _show_banner() gives them the reason, not an action.
-        self._banner_btn = QPushButton()
-        self._banner_action = None
-        self._banner_btn.clicked.connect(self._on_banner_button)
-        self._banner_btn.hide()
-        self._banner_put_off = None
-        self._banner_btn_alt = QPushButton("Remind me tomorrow")
-        self._banner_btn_alt.clicked.connect(self._on_remind_tomorrow)
-        self._banner_btn_alt.hide()
-        self._banner_btn_week = QPushButton("Remind me in a week")
-        self._banner_btn_week.clicked.connect(self._on_remind_in_a_week)
-        self._banner_btn_week.hide()
-        btn_row = QHBoxLayout()
-        btn_row.setContentsMargins(0, 0, 0, 0)
-        btn_row.addStretch(1)
-        btn_row.addWidget(self._banner_btn_alt)
-        btn_row.addWidget(self._banner_btn_week)
-        btn_row.addWidget(self._banner_btn)
-        banner_l.addLayout(btn_row)
-        self._banner.hide()
+        self._banner = BannerBox()
+        self._banner.pressed.connect(self._on_banner_button)
+        self._banner.putOff.connect(self._put_off)
         outer.addWidget(self._banner)
 
         self._splitter = QSplitter(Qt.Vertical)
@@ -677,7 +226,7 @@ class MainWindow(QMainWindow):
         # The version columns are what a reader compares, so they are sized to
         # their contents and never cut off; the name column takes what is left.
         # Architecture is not a column: it is almost always the same for every
-        # row, so _package_label() adds it to the name only when it is not.
+        # row, so updatelist.package_label() adds it to the name only when it is not.
         self._tree.setHeaderLabels(["Package", "Installed", "New"])
         self._tree.setRootIsDecorated(True)
         self._tree.setSelectionMode(QAbstractItemView.NoSelection)
@@ -709,9 +258,9 @@ class MainWindow(QMainWindow):
         # The tickboxes are on the group rows themselves ("System packages",
         # "Flatpak apps"), next to what they choose, rather than in a row of
         # their own above the list.
-        self._chk_system = _GroupToggle(self)
-        self._chk_flatpak = _GroupToggle(self)
-        self._chk_firmware = _GroupToggle(self)
+        self._chk_system = updatelist.GroupToggle(self)
+        self._chk_flatpak = updatelist.GroupToggle(self)
+        self._chk_firmware = updatelist.GroupToggle(self)
         for chk in (self._chk_system, self._chk_flatpak, self._chk_firmware):
             chk.toggled.connect(self._update_buttons)
         self._tree.itemChanged.connect(self._on_tree_item_changed)
@@ -753,7 +302,7 @@ class MainWindow(QMainWindow):
         self._progress.setRange(0, 0)
         self._progress.setMaximumWidth(140)
         self._progress.hide()
-        self._btn_update = QPushButton(_UPDATE_BUTTON_TEXT)
+        self._btn_update = QPushButton(wording.UPDATE_BUTTON)
         self._btn_update.setDefault(True)
         self._btn_update.clicked.connect(self._on_update_clicked)
         # The same verb as the progress row's "Stopping the update" once it
@@ -803,13 +352,15 @@ class MainWindow(QMainWindow):
         settings_act.triggered.connect(self.open_settings)
         snapshots_act = QAction("Snapshots…", self)
         snapshots_act.triggered.connect(self._open_snapshots)
+        # No ellipsis: it opens a folder and asks for nothing.
+        logs_act = QAction("Saved update logs", self)
+        logs_act.triggered.connect(self._open_logs)
         # No ellipsis: it only shows information and asks for nothing.
         about_act = QAction(f"About {APP_NAME}", self)
         about_act.triggered.connect(self._open_about)
         quit_act = QAction("Quit", self)
         # Not QApplication.quit directly: that would skip the "an update is
-        # still running" confirmation the tray's Quit goes through, and
-        # tearing down the terminal SIGHUPs a zypper transaction in flight.
+        # still running" confirmation the tray's Quit goes through.
         quit_act.triggered.connect(self.quitRequested.emit)
         menu = QMenu(self)
         self._menu_btn.setMenu(menu)
@@ -818,6 +369,7 @@ class MainWindow(QMainWindow):
         # What you do first, then how the app behaves, then about and quit,
         # the order KDE apps use.
         menu.addAction(snapshots_act)
+        menu.addAction(logs_act)
         menu.addAction(settings_act)
         menu.addSeparator()
         menu.addAction(about_act)
@@ -834,8 +386,13 @@ class MainWindow(QMainWindow):
         # updates because some other source failed one night, and a day put off
         # for a source must not end because a question turned up. A check that
         # failed outright learnt nothing, so it ends nothing.
+        # Nor does one made with other options than ours learn whether our
+        # question has gone: _recheck_with_own_options() finds out.
+        same_options = status.solver_args == solver_args_from_prefs(
+            self._settings.load()
+        )
         gone = {
-            DEFER_QUESTION: not status.zypper.needs_decision,
+            DEFER_QUESTION: same_options and not status.zypper.needs_decision,
             DEFER_SOURCES: not status.zypper.failed_repos,
         }
         reason = self._settings.deferred_for()
@@ -869,7 +426,28 @@ class MainWindow(QMainWindow):
             [alias for alias, _name in self._status.zypper.failed_repos]
         )
         self._render()
+        self._recheck_with_own_options(status)
         self._report_count()
+
+    def _recheck_with_own_options(self, status: UpdateStatus) -> None:
+        """Check again if the list was worked out with other options than ours.
+
+        The scheduled check runs as root with no session, so it cannot read
+        "Allow packages to switch supplier" or the options typed in Settings,
+        and either can change what an update would install. Once per list: an
+        answer that still differs (an older helper, say) is left alone.
+        """
+        if status.zypper.error or not status.generated:
+            return
+        if status.solver_args == solver_args_from_prefs(self._settings.load()):
+            return
+        if status.generated == self._rechecked:
+            return
+        if self._privileged.check_running or self._runner.is_running:
+            return
+        self._rechecked = status.generated
+        if session_is_active():
+            self._start_check(clear_deferral=False)
 
     def _lost_the_lock(self, incoming) -> bool:
         """Is *incoming* a locked-out check arriving over a list we already have?
@@ -913,6 +491,10 @@ class MainWindow(QMainWindow):
     def runner_active(self) -> bool:
         return self._runner.is_running
 
+    @property
+    def run_outlives_the_app(self) -> bool:
+        return self._runner.outlives_the_app
+
     def reload_icon(self) -> None:
         """Rebuild the window icon: the style changed, or the theme did."""
         self.setWindowIcon(window_icon(self._settings.load().icon_style))
@@ -944,8 +526,10 @@ class MainWindow(QMainWindow):
             self._settings.set_deferred_until(None)
         # Started before the UI is touched, so that _set_busy() sees the check
         # as running and greys the banner's button out with the rest.
+        prefs = self._settings.load()
         self._privileged.run_check(
-            allow_slow_mirrors=not self._settings.load().skip_slow_mirrors
+            allow_slow_mirrors=not prefs.skip_slow_mirrors,
+            solver_args=solver_args_from_prefs(prefs),
         )
         self._set_busy(True, "Checking for updates…")
         self.stateChanged.emit(TrayState.CHECKING, "Checking for updates…")
@@ -989,13 +573,23 @@ class MainWindow(QMainWindow):
             return
         if self._settings.load().include_firmware and not self._firmware_checked:
             return
-        self.updatesCounted.emit(self._visible_total())
+        z = self._status.zypper
+        if z.error and not z.count:
+            # Nothing was counted. Reporting 0 would make the same updates look
+            # new when the next check finds them again.
+            return
+        waiting = (
+            z.needs_decision
+            and not z.count
+            and not question_put_off(z, self._deferral())
+        )
+        self.updatesCounted.emit(self._visible_total(), waiting)
 
     def _on_wait_for_lock_clicked(self) -> None:
         """Wait for PackageKit or our own check to finish, then check again."""
         if self._privileged.check_running or self._runner.is_running:
             return
-        self._banner_btn.setEnabled(False)
+        self._banner.button.setEnabled(False)
         self._statusbar(
             "Waiting for another program to finish using the package system…"
         )
@@ -1028,20 +622,29 @@ class MainWindow(QMainWindow):
             self._check_failure = f"The update check could not finish. {message}"
             self._check_failure_detail = ""
         else:
-            self._check_failure = _CHECK_FAILED
+            self._check_failure = wording.CHECK_FAILED
             self._check_failure_detail = message
-        if ok:
-            self._statusbar("Update check complete.")
         # Re-read the status file directly rather than relying on the app's
         # file-system watcher having already fired — don't let a missed or
         # delayed watch event leave the window showing stale data.
         status = read_status()
+        if ok and not (status is not None and status.zypper.error):
+            self._statusbar("Update check complete.")
         if status is not None:
             self.apply_zypper_status(status)
         else:
             self._render()
 
     def _on_flatpak_result(self, result) -> None:
+        if result.failed:
+            # What could not be checked is unknown, not gone, so the updates
+            # an earlier check found there stay in the list.
+            kept = [
+                r
+                for r in self._status.flatpak.refs
+                if r.installation in result.failed
+            ]
+            result = replace(result, refs=[*result.refs, *kept])
         self._status.flatpak = result
         self._flatpak_checked = True
         self._render()
@@ -1104,16 +707,11 @@ class MainWindow(QMainWindow):
         """
         day = date.today() + timedelta(days=days)
         self._settings.set_deferred_until(day, reason)
-        self._statusbar(f"Reminder set for {_day(day)}.")
+        self._statusbar(f"Reminder set for {wording.day(day)}.")
         self._render()
-
-    def _on_remind_tomorrow(self) -> None:
-        if self._banner_put_off is not None:
-            self._put_off(1, self._banner_put_off)
-
-    def _on_remind_in_a_week(self) -> None:
-        if self._banner_put_off is not None:
-            self._put_off(7, self._banner_put_off)
+        # So the app knows a deferral is in force, and the first count after it
+        # is a reminder.
+        self._report_count()
 
     def _on_update_clicked(self) -> None:
         """Start an update run.
@@ -1155,80 +753,22 @@ class MainWindow(QMainWindow):
         if ask:
             dup_args = interactive_dup_args(dup_args)
 
-        steps_run = []
-        if do_zypper:
-            steps_run.append(
-                "System update (a snapshot is taken first, so you can roll back)"
-                if self._status.snapshots_ok
-                else "System update. No snapshot will be taken first, because "
-                "snapper-zypp-plugin is not installed."
-            )
-        if do_fp_sys:
-            steps_run.append("Flatpak update for all users")
-        if do_fp_user:
-            steps_run.append("Flatpak update for your own apps")
-        if do_fw:
-            steps_run.append(
-                "Firmware update. It asks before it installs anything, and "
-                "there is no snapshot to go back to."
-            )
-        lines = ["The following will run in the terminal below:"]
-        lines += [f"  {i}. {text}" for i, text in enumerate(steps_run, 1)]
-
-        notes = []
-        if do_zypper:
-            if prefs.dup_allow_vendor_change:
-                notes.append(
-                    "Packages may switch to a different supplier (vendor change)"
-                )
-            if prefs.dup_non_interactive and not ask:
-                notes.append(
-                    "Install without asking to confirm. If packages clash, the "
-                    "update stops instead of asking."
-                )
-            if not prefs.skip_slow_mirrors:
-                notes.append(
-                    "Wait for slow download servers instead of moving on"
-                )
-            if prefs.cleanup_after_update:
-                notes.append("Delete the downloaded package files afterwards")
-        # The solver's question turns -y off for zypper only.
-        if (do_fp_sys or do_fp_user) and prefs.dup_non_interactive:
-            notes.append("Flatpak apps update without asking to confirm")
-        if (do_fp_sys or do_fp_user) and prefs.cleanup_after_update:
-            notes.append(
-                "Remove the shared Flatpak parts (runtimes) that no app "
-                "uses any more"
-            )
-        if notes:
-            lines.append("")
-            lines.append("Options in effect:")
-            lines += [f"  {i}. {n}" for i, n in enumerate(notes, 1)]
-        if do_fw and any(u.needs_power for u in self._status.firmware.updates):
-            lines.append("")
-            lines.append(
-                "Keep the computer plugged in. Some of the firmware will not "
-                "install while it runs on battery."
-            )
-        if do_zypper:
-            # Spell the command out: the free-text options field is stored in
-            # the user's config, so this is the only place the exact argument
-            # list that will run as root is visible.
-            if ask:
-                lines.append("")
-                lines.append(
-                    "This update needs a choice from you. zypper will explain "
-                    "the problem and list numbered ways to settle it. Type a "
-                    "number and press Enter."
-                )
-                if prefs.dup_non_interactive:
-                    lines.append(
-                        '"Install without asking me to confirm" is overridden '
-                        "for this update, so zypper will also ask before it "
-                        "installs anything."
-                    )
-            lines.append("")
-            lines.append("  $ zypper dup " + " ".join(dup_args))
+        introduction = wording.introduction(
+            system=do_zypper,
+            flatpak_system=do_fp_sys,
+            flatpak_user=do_fp_user,
+            firmware=do_fw,
+            snapshots_ok=self._status.snapshots_ok,
+            asks_a_question=ask,
+            no_confirm=prefs.dup_non_interactive,
+            vendor_change=prefs.dup_allow_vendor_change,
+            wait_for_slow_servers=not prefs.skip_slow_mirrors,
+            cleanup=prefs.cleanup_after_update,
+            firmware_needs_power=any(
+                u.needs_power for u in self._status.firmware.updates
+            ),
+            dup_args=dup_args,
+        )
 
         steps = self._runner.build_queue(
             do_zypper=do_zypper,
@@ -1243,13 +783,19 @@ class MainWindow(QMainWindow):
         self._run_firmware_reboot = do_fw and self._status.firmware.needs_reboot
         self._terminal_box.show()
         self._update_log_controls()
-        self._terminal.append_notice("\n".join(lines))
+        # Emptied here, not by the runner: the introduction has to survive.
+        self._terminal.reset()
+        self._terminal.log = RunLog.start()
+        self._terminal.append_notice(introduction)
         # A new run makes the last one's failure history; the terminal it
         # pointed at is about to be reset anyway.
         self._run_failure = None
         self._set_running(True)
         self.stateChanged.emit(TrayState.INSTALLING, "Installing updates…")
         self._runner.start(steps)
+        # Again, now that it runs: the last run's failure and the offer to
+        # restart the computer have to go.
+        self._render_banner(self._deferral())
         self._terminal.setFocus()
 
     def _on_run_progress(self, text: str, value: int, maximum: int) -> None:
@@ -1274,30 +820,47 @@ class MainWindow(QMainWindow):
 
     def _runner_cancel(self) -> None:
         # Stop update sends Ctrl-C to the step that is running now and drops the
-        # rest (UpdateRunner.cancel). The progress row then says it is stopping.
-        if not self._runner.cancel():
+        # rest (UpdateRunner.cancel). The progress row then says it is stopping,
+        # and the button goes grey: a second Ctrl-C would make zypper leave at
+        # once, wherever it had got to.
+        if self._runner.cancel():
+            self._btn_cancel.setEnabled(False)
+        else:
             self._statusbar("Nothing to stop.")
 
     def _on_run_finished(self, ok: bool, message: str) -> None:
         self._set_running(False)
         self._statusbar(message)
+        if self._terminal.log is not None:
+            self._terminal.log.close()
+            self._terminal.log = None
         # By the steps that finished, not by the run as a whole: firmware runs
         # last and may refuse (on battery), which must not lose the offer a
         # finished system update earned.
         done = self._runner.succeeded
-        if ("zypper" in done and self._status.zypper.need_reboot) or (
+        if "firmware" in done and self._run_firmware_reboot:
+            # fwupd leaves no mark that lasts until the restart, so the app
+            # keeps its own. zypper leaves one (restart.py).
+            self._settings.note_restart_needed()
+        offer_restart = "zypper" in done and restart.zypper_wants_restart() or (
             "firmware" in done and self._run_firmware_reboot
-        ):
-            self._handle_reboot_needed()
+        )
         self._run_firmware_reboot = False
+        # Installed, so no longer updates a failed Flatpak check should keep.
+        self._status.flatpak = replace(
+            self._status.flatpak,
+            refs=[
+                r
+                for r in self._status.flatpak.refs
+                if f"flatpak-{r.installation}" not in done
+            ],
+        )
         # Kept until the next run or until the log is cleared, not merely
         # shown: the re-check below ends in a render, which used to wipe it
         # half a minute later.
         self._run_failure = None if ok else message
         if not ok:
-            self._render_banner(
-                self._status.zypper, self._visible_total(), self._deferral()
-            )
+            self._render_banner(self._deferral())
         # A run that failed keeps its log whatever the preference says: the
         # transcript is the only record of what went wrong.
         if ok and self._settings.load().reset_after_update == "on_finish":
@@ -1305,15 +868,28 @@ class MainWindow(QMainWindow):
         # Re-check so the list and counts reflect reality. This puts its own
         # message in the status bar, so it has to come after the reset.
         self._on_check_clicked()
+        if ok:
+            # Over the check's own note, which its moving bar repeats: this may
+            # be the one place that says Stop left updates out.
+            self._statusbar(message)
+        # Last, because it waits for an answer.
+        if offer_restart:
+            self._handle_reboot_needed()
 
     def _handle_reboot_needed(self) -> None:
-        body = "Some of the updates take effect only after the computer restarts."
         if self._settings.load().reboot_action == "offer":
-            if dialogs.ask(self, "Restart now?", body, "Restart now", "Later"):
-                # logind allows an active local session to reboot without pkexec.
-                QProcess.startDetached("systemctl", ["reboot"])
+            self._offer_restart()
         else:
-            QMessageBox.information(self, "Restart recommended", body)
+            QMessageBox.information(self, "Restart recommended", wording.RESTART_WHY)
+
+    def _offer_restart(self) -> None:
+        if self._runner.is_running:
+            return  # never in the middle of an update
+        if dialogs.ask(
+            self, "Restart now?", wording.RESTART_WHY, "Restart now", "Later"
+        ):
+            # logind allows an active local session to reboot without pkexec.
+            QProcess.startDetached("systemctl", ["reboot"])
 
     # -- rendering ----------------------------------------------------------- #
 
@@ -1331,11 +907,11 @@ class MainWindow(QMainWindow):
         f = self._status.flatpak
         fp_count = f.count if self._include_flatpak() else 0
         fw_count = self._firmware_count()
-        total = z.count + fp_count + fw_count
 
         # Rebuilding the rows fires itemChanged for every check state set on
         # the way; none of those is the user ticking anything.
         self._tree.blockSignals(True)
+        scrolled_to = self._tree.verticalScrollBar().value()
         self._tree.clear()
         self._chk_system.unbind()
         self._chk_flatpak.unbind()
@@ -1344,7 +920,7 @@ class MainWindow(QMainWindow):
             # Counted the same way as the kind headings under it, "To be
             # updated (6)", so the two levels read as one list.
             group = self._add_group(f"System packages ({z.count})", self._chk_system)
-            _add_package_rows(group, z.packages)
+            updatelist.add_package_rows(group, z.packages)
         elif z.needs_decision:
             # Nothing to list, since the solver stopped before listing it, but
             # an empty table under a "System upgrade" tickbox reads as nothing
@@ -1363,13 +939,14 @@ class MainWindow(QMainWindow):
                 group.addChild(row)
         if fw_count:
             # The one place the word is explained, as the group's own name.
-            group = self._add_group(_FIRMWARE_GROUP, self._chk_firmware)
+            group = self._add_group(updatelist.FIRMWARE_GROUP, self._chk_firmware)
             for u in self._status.firmware.updates:
                 row = QTreeWidgetItem([u.device, u.installed, u.version])
-                row.setToolTip(0, _firmware_tooltip(u))
+                row.setToolTip(0, updatelist.firmware_tooltip(u))
                 group.addChild(row)
         self._tree.expandAll()
         self._tree.blockSignals(False)
+        self._tree.verticalScrollBar().setValue(scrolled_to)
         self._list_stack.setCurrentIndex(0 if self._tree.topLevelItemCount() else 1)
 
         # A category defaults to "checked" when it first has something to do;
@@ -1390,30 +967,19 @@ class MainWindow(QMainWindow):
         # Read once and passed down, so the headline, the banner and the tray
         # cannot disagree within a single pass.
         deferral = self._deferral()
-        question_put_off = self._question_put_off(z, deferral)
-
-        checked = _relative_time(self._status.generated)
-        if z.error and not z.count:
-            # A check that actually failed is not something the user put off,
-            # so it still wins the headline - but only when it left the window
-            # with nothing. A check that lost the lock over a list we already
-            # had keeps that list, and its count, and says so in the banner.
-            self._headline.setText(_COULD_NOT_CHECK)
-        elif z.needs_decision and not z.count and not question_put_off:
-            # Not "up to date": the updates are there, and waiting on the user
-            # rather than on anyone's server. Hidden only by a deferral that
-            # was made for this question.
-            self._headline.setText(_WAITING_FOR_A_CHOICE)
-        elif deferral is not None:
-            self._headline.setText(_next_reminder(deferral[0]))
-        elif total == 0:
-            self._headline.setText(_UP_TO_DATE)
-        else:
-            self._headline.setText(f"{_count(total, 'update')} available")
-        self._render_banner(z, total, deferral)
+        state, headline = self._summary(deferral)
+        self._headline.setText(headline)
+        self._render_banner(deferral)
         self._empty_text.setText(self._empty_list_text(z, deferral))
 
-        bits = [f"Last checked {checked}"]
+        generated = self._status.generated
+        # The list goes when the computer starts, so with none there may still
+        # have been checks before that: not "never".
+        bits = [
+            f"Last checked {wording.relative_time(generated)}"
+            if generated
+            else "Press Check now to look for updates."
+        ]
         if z.count and z.download_size:
             bits.append(f"{human_bytes(z.download_size)} to download")
         if z.count and z.space_diff > 0:
@@ -1423,7 +989,7 @@ class MainWindow(QMainWindow):
         self._subline.setText(" · ".join(bits))
 
         self._update_buttons()
-        self._mark_state = self._tray_state(deferral)[0]
+        self._mark_state = state
         self._refresh_marks()
         self._emit_state(deferral)
 
@@ -1435,6 +1001,8 @@ class MainWindow(QMainWindow):
             return "Nothing to show until the next reminder."
         if not self._status.generated:
             return "Not checked yet."
+        if self._flatpak_failed():
+            return "Nothing to install, apart from any Flatpak updates."
         return "Nothing to install."
 
     def _refresh_marks(self) -> None:
@@ -1456,7 +1024,7 @@ class MainWindow(QMainWindow):
         quiet = self.palette().color(QPalette.PlaceholderText)
         self._empty_mark.setPixmap(idle_icon(style, quiet).pixmap(64, 64))
 
-    def _add_group(self, title: str, toggle: "_GroupToggle") -> QTreeWidgetItem:
+    def _add_group(self, title: str, toggle: updatelist.GroupToggle) -> QTreeWidgetItem:
         parent = QTreeWidgetItem([title])
         font = parent.font(0)
         font.setBold(True)
@@ -1484,52 +1052,53 @@ class MainWindow(QMainWindow):
             return None
         return day, reason
 
-    @staticmethod
-    def _question_put_off(z, deferral) -> bool:
-        """Is the solver's question hidden behind a deferral made for it?
-
-        Not by one made for an unreachable source, which says nothing about a
-        question that has turned up since. Not while a source is unreachable
-        too: that is the stuck case, and it is never hidden.
-        """
-        return bool(
-            deferral is not None
-            and deferral[1] == DEFER_QUESTION
-            and z.needs_decision
-            and not z.count
-            and not _is_stuck(z)
-        )
-
     def _emit_state(self, deferral=None) -> None:
         if self._runner.is_running or self._privileged.check_running:
             return
         self.stateChanged.emit(*self._tray_state(deferral))
 
     def _tray_state(self, deferral=None) -> tuple[TrayState, str]:
-        """What the status says, as the tray shows it: a state and a tooltip.
+        """The tray's state and its tooltip.
 
-        The mark beside the headline is drawn from the same answer, so the
-        window and the panel cannot disagree.
+        The tooltip's first line is the window's headline (tray.py also uses it
+        as the menu's heading), and a restart that is waiting goes on a second.
+        """
+        state, headline = self._summary(deferral)
+        if self._restart_needed() and headline != wording.RESTART_TO_FINISH:
+            headline += f"\n{wording.RESTART_NEEDED}"
+        return state, headline
+
+    def _summary(self, deferral) -> tuple[TrayState, str]:
+        """What the status comes to: a state and a headline.
+
+        The headline, the mark beside it and the tray all come from this one
+        answer, so the window and the panel cannot disagree.
         """
         z = self._status.zypper
         total = self._visible_total()
         if z.error and not z.count:
-            # z.error is zypper's or the helper's own wording; the window's
-            # banner keeps it in a tooltip, and the panel says what it means.
-            return TrayState.ERROR, _COULD_NOT_CHECK
-        if z.needs_decision and not z.count and not self._question_put_off(
-            z, deferral
-        ):
+            # Only when the check left the window with nothing. One that lost
+            # the lock over a list we already had keeps that list and its
+            # count, and the banner says so. Not hidden by a deferral: a check
+            # that failed is not what the user put off.
+            return TrayState.ERROR, wording.COULD_NOT_CHECK
+        if z.needs_decision and not z.count and not question_put_off(z, deferral):
             # UPDATES, not ERROR: there are updates, and this is also the state
             # that lets the tray menu's "Update now…" start the run that asks.
-            return TrayState.UPDATES, _WAITING_FOR_A_CHOICE
+            return TrayState.UPDATES, wording.WAITING_FOR_A_CHOICE
         if deferral is not None:
-            # The whole point of putting it off: the icon stops looking like
-            # there is something to attend to.
-            return TrayState.IDLE, _next_reminder(deferral[0])
+            # The point of putting it off: the icon stops looking like there
+            # is something to attend to.
+            return TrayState.IDLE, wording.next_reminder(deferral[0])
         if total > 0:
-            return TrayState.UPDATES, f"{_count(total, 'update')} available"
-        return TrayState.IDLE, _UP_TO_DATE
+            return TrayState.UPDATES, wording.updates_available(total)
+        if not self._status.generated:
+            return TrayState.IDLE, wording.NOT_CHECKED_YET
+        if self._flatpak_failed():
+            return TrayState.IDLE, wording.PARTLY_CHECKED
+        if self._restart_needed():
+            return TrayState.IDLE, wording.RESTART_TO_FINISH
+        return TrayState.IDLE, wording.UP_TO_DATE
 
     # -- ui state helpers ------------------------------------------------- #
 
@@ -1561,7 +1130,7 @@ class MainWindow(QMainWindow):
         # while the banner offered the other half of a choice; there is no
         # choice to offer any more, because the update gets past an unreachable
         # source by itself.
-        self._btn_update.setText(_UPDATE_BUTTON_TEXT)
+        self._btn_update.setText(wording.UPDATE_BUTTON)
 
     def _set_busy(self, busy: bool, text: str) -> None:
         self._btn_check.setEnabled(not busy)
@@ -1598,6 +1167,9 @@ class MainWindow(QMainWindow):
             self._run_bar.setRange(0, 0)
         self._update_banner_button()
         self._update_log_controls()
+        if running:
+            # The runner has not started yet, so the line above cannot know.
+            self._btn_hide_log.hide()
 
     def _update_log_controls(self) -> None:
         # isVisibleTo(), not isVisible(): a child of a window that has never
@@ -1621,9 +1193,7 @@ class MainWindow(QMainWindow):
         # The failure pointed at the transcript being thrown away here.
         if self._run_failure is not None:
             self._run_failure = None
-            self._render_banner(
-                self._status.zypper, self._visible_total(), self._deferral()
-            )
+            self._render_banner(self._deferral())
         self._terminal.reset()
         self._terminal_box.hide()
         self._note.clear()
@@ -1633,40 +1203,6 @@ class MainWindow(QMainWindow):
         """Show a short-lived message beside the buttons for eight seconds."""
         self._note.setText(text)
         self._note_timer.start()
-
-    def _show_banner(
-        self,
-        text: str,
-        button: str = "",
-        on_click=None,
-        put_off: str | None = None,
-        tone: str = "warning",
-        details: str = "",
-    ) -> None:
-        self._banner_label.setText(text)
-        self._banner_label.setToolTip(
-            f"Technical details:\n{details}" if details else ""
-        )
-        if tone not in _BANNER_STYLES:
-            tone = "warning"
-        self._banner.setStyleSheet(_BANNER_STYLES[tone])
-        self._banner_layout.setContentsMargins(*_BANNER_MARGINS[tone])
-        self._banner_action = on_click
-        self._banner_btn.setText(button)
-        self._banner_btn.setVisible(bool(button))
-        # The reason the two "Remind me" buttons will store, or None to hide
-        # them. They always appear and disappear together.
-        self._banner_put_off = put_off
-        self._banner_btn_alt.setVisible(put_off is not None)
-        self._banner_btn_week.setVisible(put_off is not None)
-        self._banner.show()
-        self._update_banner_button()
-
-    def _hide_banner(self) -> None:
-        self._banner_label.setToolTip("")
-        self._banner_action = None
-        self._banner_put_off = None
-        self._banner.hide()
 
     def _update_banner_button(self) -> None:
         """Grey the banner's button out while the package system is ours.
@@ -1679,155 +1215,66 @@ class MainWindow(QMainWindow):
         two of its own jobs colliding.
         """
         busy = self._busy_with_the_package_system()
-        self._banner_btn.setEnabled(not busy)
+        self._banner.button.setEnabled(not busy)
         # Not the "Remind me" pair: the only thing they do is put the check off,
         # which writes a date into this user's preferences and touches nothing
         # zypper owns.
 
-    def _on_banner_button(self) -> None:
-        if self._banner_action is not None:
-            self._banner_action()
+    def _on_banner_button(self, banner: Banner) -> None:
+        if banner.action is Do.UPDATE:
+            self._on_update_clicked()
+        elif banner.action is Do.WAIT_FOR_LOCK:
+            self._on_wait_for_lock_clicked()
+        elif banner.action is Do.SWITCH_SOURCE_ON:
+            self._on_switch_source_back_on(*banner.source)
+        elif banner.action is Do.RESTART:
+            self._offer_restart()
 
     # -- banner ------------------------------------------------------------ #
 
-    def _render_banner(self, z, total: int, deferral=None) -> None:
-        """Decide what the banner says.
+    def _render_banner(self, deferral) -> None:
+        """Show what banner.decide() makes of the current state.
 
-        More than one of these can be true at once - a source that could not be
-        reached *and* no snapshot plugin, say - so the messages are joined
-        rather than one silently hiding another. The primary button belongs to
-        the first message that wants one; the two "Remind me" buttons only ever
-        offer the deferral, and *deferral* is the (day, reason) one in force.
+        The banner is rebuilt from scratch on every render, so nothing may be
+        shown in it directly: a message that must last is kept on the window
+        (_run_failure, _check_failure) and passed in here.
         """
-        parts: list[str] = []
-        # Other programs' own words for what went wrong. They are kept for the
-        # tooltip so the banner's text can stay plain.
-        details: list[str] = []
-        problem = False
-        # Our own jobs failing come first: they are what just happened, and
-        # nothing in the status file describes them.
-        for failure in (self._run_failure, self._check_failure):
-            if failure:
-                parts.append(failure)
-                problem = True
-        if self._check_failure and self._check_failure_detail:
-            details.append(self._check_failure_detail)
-        button = ""
-        on_click = None
-        put_off = None
-        # The oldest day any of the missing sources was first found
-        # unreachable, which is what decides between "try again tomorrow" and
-        # "this one is not coming back".
-        since = self._oldest_unreachable(z.failed_repos)
-        # The check failed, a source was unreachable, and nothing was worked
-        # out: the three together mean the details on disk for that source have
-        # gone stale too, which is the one situation the update cannot get
-        # itself past. A held lock is excluded - that is its own problem with
-        # its own button, and it is not what the missing source did.
-        stuck = _is_stuck(z)
-
-        if z.needs_decision and not z.count and not stuck:
-            # Plain, not orange: nothing is wrong with this computer, and the
-            # way on is the update button, not the banner. The words stay off
-            # the cause, which zypper states itself once the run starts.
-            if self._question_put_off(z, deferral):
-                # One line and no buttons, like a source put off: the choice
-                # has been made, and the update button is still the way in.
-                parts.append(_DEFERRED_QUESTION)
-            else:
-                parts.append(f"{NEEDS_A_DECISION} {_PUT_OFF_A_QUESTION}")
-                put_off = DEFER_QUESTION
-                # The action that answers the question sits in the banner that
-                # asks it, as well as at the foot of the window. It is the same
-                # action as the window's own button, checks and all.
-                button = _UPDATE_BUTTON_TEXT
-                on_click = self._on_update_clicked
-
-        if stuck:
-            # A check that worked nothing out while a source was unreachable is
-            # the one case where the window can say something better than the
-            # error itself. sources.py sees only the solver giving up
-            # (needs_decision) and cannot tell a source that is switched off
-            # from one that is unreachable; helper/check's own message for the
-            # same situation is written in zypper's words, and a banner is not
-            # the place for those.
-            parts.append(
-                _stuck_sources_text(
-                    z.failed_repos, since, can_choose=z.needs_decision
+        z = self._status.zypper
+        prefs = self._settings.load()
+        self._banner.show_banner(
+            decide(
+                Facts(
+                    zypper=z,
+                    total=self._visible_total(),
+                    checked=wording.relative_time(self._status.generated),
+                    deferral=deferral,
+                    unreachable_since=self._oldest_unreachable(z.failed_repos),
+                    snapshots_ok=self._status.snapshots_ok,
+                    run_failure=self._run_failure,
+                    check_failure=self._check_failure,
+                    check_failure_detail=self._check_failure_detail,
+                    switched_off=tuple(self._sources_we_switched_off()),
+                    flatpak_failed=self._flatpak_failed(),
+                    flatpak_error=self._status.flatpak.error or "",
+                    restart_needed=self._restart_needed(),
+                    offer_restart=prefs.reboot_action == "offer",
                 )
             )
-            problem = True
-        elif z.error:
-            if z.locked:
-                parts.append(
-                    _locked_text(z.count, _relative_time(self._status.generated))
-                )
-            else:
-                parts.append(_CHECK_FAILED)
-                details.append(z.error)
-            problem = True
-            # A lock is the one check failure the user can do something about
-            # from here, so it is the one that gets a button.
-            if z.locked:
-                button = "Wait for it and retry"
-                on_click = self._on_wait_for_lock_clicked
+        )
+        self._update_banner_button()
 
-        if z.failed_repos and deferral is not None and deferral[1] == DEFER_SOURCES:
-            # Put off for a source, so the paragraph and the buttons go and
-            # one line stays. Nothing else in this method is suppressed: a
-            # failed check, a held lock and a missing snapshot plugin are real
-            # problems and are not what the user put off.
-            parts.append(_deferred_sources_text(z.failed_repos))
-        elif z.failed_repos and not stuck:
-            # Deliberately does not set `problem`. A source that cannot be
-            # reached is not something wrong with this computer: the update
-            # runs anyway, using the details already here for it.
-            #
-            # No button either, for the same reason. There used to be one
-            # offering to leave the source out of the update, and before that
-            # one offering to switch it off for good. Neither could work - a
-            # source zypper has no usable details for is already equivalent to
-            # a disabled one, so switching it off orphans everything installed
-            # from it and buys nothing. The deferral is all that is left,
-            # because it is the only thing here that is genuinely the user's
-            # choice: wait, or update without the newest versions from that
-            # source. A deferral made for a question does not cover this, so
-            # it is offered again here.
-            parts.append(_missing_sources_text(z.failed_repos, total, since))
-            put_off = DEFER_SOURCES
+    def _flatpak_failed(self) -> bool:
+        """Whether some Flatpak updates are unknown, and the user wants them."""
+        return self._include_flatpak() and bool(self._status.flatpak.failed)
 
-        for alias, name in self._sources_we_switched_off():
-            parts.append(
-                f"{name} is switched off, so its programs aren't being updated."
-            )
-            if not button:
-                button = f"Switch {name} back on"
-                on_click = partial(self._on_switch_source_back_on, alias, name)
+    def _restart_needed(self) -> bool:
+        """Whether an update already installed is waiting for a restart.
 
-        if not z.error and total and not self._status.snapshots_ok and z.count:
-            parts.append(
-                "Updates will not take a snapshot first, so you will not be "
-                "able to roll back if an update goes wrong. To fix this, install "
-                "the snapper-zypp-plugin package, for example with: "
-                "sudo zypper install snapper-zypp-plugin"
-            )
-            problem = True
-
-        if not parts:
-            self._hide_banner()
-            return
-        self._show_banner(
-            "\n\n".join(parts),
-            details="\n".join(details),
-            button=button,
-            on_click=on_click,
-            put_off=put_off,
-            # One rule: orange for something wrong with this computer, plain
-            # text for everything else. A failed check, a held lock and a
-            # missing snapshot plugin set `problem`; an unreachable source the
-            # update can get past, and a source the user switched off
-            # themselves, do not.
-            tone="warning" if problem else "plain",
+        Not during a run, when the answer is about to change and a restart is
+        the last thing to suggest.
+        """
+        return not self._runner.is_running and (
+            restart.zypper_wants_restart() or self._settings.restart_needed()
         )
 
     def _oldest_unreachable(self, failed) -> date | None:
@@ -1919,7 +1366,7 @@ class MainWindow(QMainWindow):
         )
 
     def _change_source(self, alias: str, name: str, enabled: bool) -> None:
-        self._banner_btn.setEnabled(False)
+        self._banner.button.setEnabled(False)
         self._statusbar(f"Switching {name} {'back on' if enabled else 'off'}…")
 
         def done(ok: bool, message: str) -> None:
@@ -1955,7 +1402,7 @@ class MainWindow(QMainWindow):
     # -- settings -------------------------------------------------------- #
 
     def open_settings(self) -> None:
-        had_firmware = self._settings.load().include_firmware
+        before = self._settings.load()
         dlg = SettingsDialog(self._settings, self._privileged, self)
         dlg.exec()
         p = self._settings.load()
@@ -1963,17 +1410,34 @@ class MainWindow(QMainWindow):
         self._watch_konsole(p)
         # Switched on just now: look for firmware at once rather than at the
         # next check, which can be hours away.
-        if p.include_firmware and not had_firmware and not self._runner.is_running:
+        if (
+            p.include_firmware
+            and not before.include_firmware
+            and not self._runner.is_running
+        ):
             self._firmware.start()
         self.setWindowIcon(window_icon(p.icon_style))
         self._render()
         self.settingsApplied.emit()
+        # These options change what an update would install, so the list no
+        # longer answers for it.
+        if solver_args_from_prefs(p) != solver_args_from_prefs(before):
+            self._start_check(clear_deferral=False)
 
     # -- snapshots --------------------------------------------------------- #
 
     def _open_snapshots(self) -> None:
         dlg = SnapshotsDialog(self._privileged, self)
         dlg.exec()
+
+    # -- saved logs -------------------------------------------------------- #
+
+    def _open_logs(self) -> None:
+        folder = log_dir()
+        if not os.path.isdir(folder):
+            self._statusbar("No update has been logged yet.")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
 
     # -- about ------------------------------------------------------------ #
 

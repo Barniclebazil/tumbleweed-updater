@@ -14,7 +14,8 @@ from datetime import date
 from PySide6.QtCore import QSettings
 
 from . import APP_ID
-from .dupargs import VALUED
+from . import restart
+from .dupargs import VALUED, solver_args
 from .intervals import DEFAULT_INTERVAL, INTERVALS, oncalendar_for
 from .konsole import read_konsole
 from .termthemes import CUSTOM, DEFAULT_THEME, KONSOLE, THEMES, Appearance
@@ -318,6 +319,20 @@ class SettingsStore:
                 return None
         return None
 
+    # -- a restart that firmware is waiting for --------------------------- #
+    #
+    # zypper leaves its own mark for this (restart.py). For firmware the app
+    # stores which start of the computer the update ran in, so the note goes
+    # away by itself at the next one.
+
+    def note_restart_needed(self) -> None:
+        self._s.setValue("update/restartSinceBoot", restart.boot_id())
+        self._s.sync()
+
+    def restart_needed(self) -> bool:
+        noted = self._s.value("update/restartSinceBoot", "", str)
+        return bool(noted) and noted == restart.boot_id()
+
     # -- putting the check off for a day or a week ------------------------ #
     #
     # Two things can make the check pointless for now. A source that cannot be
@@ -440,6 +455,11 @@ def dup_args_from_prefs(p: Prefs) -> list[str]:
             continue
         args.append(token)
     return args
+
+
+def solver_args_from_prefs(p: Prefs) -> list[str]:
+    """The user's options that change which packages an update picks."""
+    return solver_args(dup_args_from_prefs(p))
 
 
 # The two spellings of "do not ask me anything", which on a clash between

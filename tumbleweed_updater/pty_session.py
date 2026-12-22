@@ -81,6 +81,9 @@ class PtySession(QObject):
             # be multi-threaded (Qt thread pool), so anything touching a lock
             # here could deadlock.
             try:
+                # An app started from a script's background job has Ctrl-C
+                # ignored, and a child inherits that: Stop did nothing.
+                signal.signal(signal.SIGINT, signal.SIG_DFL)
                 if cwd:
                     os.chdir(cwd)
                 _set_winsize(pty.STDIN_FILENO, rows, cols)
@@ -88,6 +91,11 @@ class PtySession(QObject):
             except BaseException:
                 os._exit(127)
         # parent
+        # pty.fork() leaves our end inheritable. "Restart the app" replaces this
+        # process in place (os.execv), and the new one would hold a terminal it
+        # knows nothing about: nobody reading it, no hang-up, and zypper stuck
+        # as soon as its output filled the buffer.
+        os.set_inheritable(fd, False)
         self._pid = pid
         self._fd = fd
         self._reaped = False

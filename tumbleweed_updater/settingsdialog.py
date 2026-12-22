@@ -14,14 +14,15 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFontComboBox,
     QFormLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
     QSpinBox,
+    QTabWidget,
     QVBoxLayout,
+    QWidget,
 )
 
 from . import autostart, dialogs
@@ -92,8 +93,27 @@ class SettingsDialog(QDialog):
         self.finished.connect(self._disconnect_runner)
 
         layout = QVBoxLayout(self)
-        form = QFormLayout()
-        layout.addLayout(form)
+        # In tabs, because one page of all this was taller than a small
+        # laptop's screen.
+        self._tabs = QTabWidget()
+        self._tabs.addTab(self._build_checking_tab(), "Checking")
+        self._tabs.addTab(self._build_updating_tab(), "Updating")
+        self._tabs.addTab(self._build_appearance_tab(), "Appearance")
+        layout.addWidget(self._tabs)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.Save | QDialogButtonBox.Cancel
+        )
+        buttons.accepted.connect(self._save)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self._buttons = buttons
+
+    # -- checking ------------------------------------------------------------- #
+
+    def _build_checking_tab(self) -> QWidget:
+        page = QWidget()
+        form = QFormLayout(page)
 
         self._interval = QComboBox()
         # The wording is LABELS; the key is what is stored and what
@@ -105,7 +125,8 @@ class SettingsDialog(QDialog):
         form.addRow("Check for updates:", self._interval)
 
         hint = QLabel(
-            "The scheduled check runs even when this app is not running. "
+            "The scheduled check runs even when this app is not running, but "
+            "not while the computer is on battery. "
             "Changing how often it runs asks for an administrator password."
         )
         hint.setWordWrap(True)
@@ -155,37 +176,13 @@ class SettingsDialog(QDialog):
         )
         form.addRow("", self._firmware)
 
-        layout.addWidget(self._build_update_group())
+        return page
 
-        self._icon_style = QComboBox()
-        for key, label in ICON_STYLES.items():
-            self._icon_style.addItem(label, key)
-        cur = self._icon_style.findData(self._prefs.icon_style)
-        self._icon_style.setCurrentIndex(cur if cur >= 0 else 0)
-        self._icon_preview = QLabel()
-        self._icon_preview.setFixedSize(28, 28)
-        self._icon_style.currentIndexChanged.connect(lambda _i: self._preview_icon())
-        icon_row = QHBoxLayout()
-        icon_row.addWidget(self._icon_style, 1)
-        icon_row.addWidget(self._icon_preview)
-        form.addRow("Tray icon:", icon_row)
-        self._preview_icon()
+    # -- updating ------------------------------------------------------------- #
 
-        layout.addWidget(self._build_terminal_group())
-
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.Save | QDialogButtonBox.Cancel
-        )
-        buttons.accepted.connect(self._save)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-        self._buttons = buttons
-
-    # -- update behaviour ----------------------------------------------------- #
-
-    def _build_update_group(self) -> QGroupBox:
-        box = QGroupBox("Update behaviour")
-        grid = QFormLayout(box)
+    def _build_updating_tab(self) -> QWidget:
+        page = QWidget()
+        grid = QFormLayout(page)
 
         self._allow_vendor = QCheckBox("Allow packages to switch supplier")
         self._allow_vendor.setChecked(self._prefs.dup_allow_vendor_change)
@@ -210,8 +207,8 @@ class SettingsDialog(QDialog):
             "updated without asking too. Firmware updates still ask.\n\n"
             "If packages in the update clash with each other, the update stops "
             "and nothing is installed. If the last check for updates found a "
-            "clash, this setting is overridden for that update and you are "
-            "asked in the terminal to choose a fix.\n\n"
+            "clash, zypper asks in the terminal for that update, so that you "
+            "can choose a fix.\n\n"
             "zypper options: -y --auto-agree-with-licenses\n"
             "flatpak option: -y"
         )
@@ -220,12 +217,13 @@ class SettingsDialog(QDialog):
         self._skip_slow = QCheckBox("Skip slow download servers")
         self._skip_slow.setChecked(self._prefs.skip_slow_mirrors)
         self._skip_slow.setToolTip(
-            "Before checking or updating, test how fast openSUSE's download "
-            "servers are on this connection, then move on from any server "
-            "that is far slower than the rest instead of waiting for it. If "
-            "the test fails or your connection is slow, the app waits for slow "
-            "servers as before. Checks that run on their own schedule always "
-            "do this."
+            "Moves on from any openSUSE download server that is far slower "
+            "than the rest, instead of waiting for it. To know which those "
+            "are, the app downloads a small test file from each server before "
+            "every update, and about once a day for the checks. If the test "
+            "fails or your connection is slow, the app waits for slow servers. "
+            "Checks that run on their own schedule skip slow servers even when "
+            "this is unticked."
         )
         grid.addRow("", self._skip_slow)
 
@@ -259,9 +257,10 @@ class SettingsDialog(QDialog):
         self._reset_after.setToolTip(
             "Chooses when the terminal below the package list is cleared and "
             "hidden after an update.\n\n"
-            "The log of a failed update is always kept, because it is the only "
-            "record of what went wrong. You can clear it yourself at any time "
-            "with Clear log or the terminal's right-click menu."
+            "The log of a failed update stays on screen until you clear it "
+            "with Clear log, or until the next update.\n\n"
+            "Clearing removes it from the window only. The last 20 logs are "
+            "saved as files, under Saved update logs in the menu."
         )
         grid.addRow("Clear the update log:", self._reset_after)
 
@@ -275,19 +274,36 @@ class SettingsDialog(QDialog):
         )
         grid.addRow("Extra 'zypper dup' options:", self._dup_args)
 
-        return box
+        return page
 
-    # -- tray icon ---------------------------------------------------------- #
+    # -- appearance --------------------------------------------------------- #
+
+    def _build_appearance_tab(self) -> QWidget:
+        page = QWidget()
+        grid = QFormLayout(page)
+
+        self._icon_style = QComboBox()
+        for key, label in ICON_STYLES.items():
+            self._icon_style.addItem(label, key)
+        cur = self._icon_style.findData(self._prefs.icon_style)
+        self._icon_style.setCurrentIndex(cur if cur >= 0 else 0)
+        self._icon_preview = QLabel()
+        self._icon_preview.setFixedSize(28, 28)
+        self._icon_style.currentIndexChanged.connect(lambda _i: self._preview_icon())
+        icon_row = QHBoxLayout()
+        icon_row.addWidget(self._icon_style, 1)
+        icon_row.addWidget(self._icon_preview)
+        grid.addRow("Tray icon:", icon_row)
+        self._preview_icon()
+
+        self._add_terminal_rows(grid)
+        return page
 
     def _preview_icon(self) -> None:
         style = self._icon_style.currentData()
         self._icon_preview.setPixmap(idle_icon(style, text_color()).pixmap(24, 24))
 
-    # -- terminal appearance ---------------------------------------------- #
-
-    def _build_terminal_group(self) -> QGroupBox:
-        box = QGroupBox("Terminal appearance")
-        grid = QFormLayout(box)
+    def _add_terminal_rows(self, grid: QFormLayout) -> None:
         # Set before any widget exists, since their signals reach _preview().
         # Whose other colours Custom keeps, and a guard so that a theme
         # filling in the colour buttons does not count as the user changing
@@ -316,7 +332,7 @@ class SettingsDialog(QDialog):
             "the theme you started from.",
             Qt.ToolTipRole,
         )
-        grid.addRow("Theme:", self._theme)
+        grid.addRow("Terminal theme:", self._theme)
 
         self._use_system_font = QCheckBox("Use the system fixed-width font")
         self._use_system_font.toggled.connect(self._on_font_toggle)
@@ -366,7 +382,6 @@ class SettingsDialog(QDialog):
         idx = self._theme.findData(self._prefs.term_theme)
         self._theme.setCurrentIndex(idx if idx >= 0 else 1)
         self._on_theme_chosen()
-        return box
 
     def _set_font_rows(self, family: str, size: int | None) -> None:
         self._use_system_font.setChecked(not family)
@@ -481,6 +496,9 @@ class SettingsDialog(QDialog):
         self._preview_label.setText(
             '<div style="white-space:pre">' + "<br>".join(lines) + "</div>"
         )
+        # The form gives a wrapping label too little height and cut off the
+        # last line, so the label asks for what it needs.
+        self._preview_label.setMinimumHeight(self._preview_label.sizeHint().height())
 
     # -- persistence ---------------------------------------------------------- #
 
@@ -489,6 +507,9 @@ class SettingsDialog(QDialog):
         # where the user can still see which word was the problem.
         rejected = unknown_args(self._dup_args.text().split())
         if rejected:
+            # Bring back the tab the options are on.
+            self._tabs.setCurrentWidget(self._dup_args.parentWidget())
+            self._dup_args.setFocus()
             QMessageBox.warning(
                 self,
                 "Option not allowed",
@@ -551,8 +572,8 @@ class SettingsDialog(QDialog):
                 QMessageBox.warning(
                     self,
                     "Could not change the schedule",
-                    "Another schedule change is still in progress. The rest of "
-                    "your settings were saved.",
+                    "The schedule was not changed, because another change to it "
+                    "is still in progress. The rest of your settings were saved.",
                 )
                 self.accept()
         else:
@@ -585,7 +606,7 @@ class SettingsDialog(QDialog):
             dialogs.show_failure(
                 self,
                 "Could not change the schedule",
-                "The update schedule was not changed.",
+                "The new schedule did not take full effect.",
                 message,
             )
         self.accept()
