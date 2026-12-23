@@ -1,3 +1,4 @@
+import gc
 import os
 import sys
 
@@ -5,6 +6,25 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
+from PySide6.QtCore import QCoreApplication, QEvent  # noqa: E402
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _collect_garbage_only_between_files():
+    """Keep Python's cycle collector out of Qt's event loop.
+
+    A test's own UpdateRunner or PrivilegedRunner has no Qt parent, and it and
+    its handlers refer to each other, so only the cycle collector frees it. If
+    that happens while a child of it is waiting in Qt's deferred-delete queue,
+    the child is deleted twice, and the suite crashes at random in whichever
+    test runs the event loop next (CI, 05/10, 03/12 and 23/12/2026). The app
+    keeps its runners for its whole life, so only the tests meet this. Here the
+    queue is emptied first, then the garbage is collected."""
+    gc.disable()
+    yield
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    gc.collect()
+    gc.enable()
 
 
 @pytest.fixture(autouse=True)

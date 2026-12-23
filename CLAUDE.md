@@ -211,3 +211,6 @@ the source tarball. See `promo/README.md`.
 3. Tests have no network and must not touch this computer's own state; see the
    fixtures in `tests/conftest.py`. It puts stand-ins for zypper, flatpak,
    fwupdmgr and pkexec first on `PATH`; a test once ran the real `fwupdmgr`.
+4. `tests/conftest.py` keeps Python's cycle collector off while tests run and
+   collects between files. Do not call `gc.collect()` in a test that runs an event
+   loop: freeing a runner there deletes its children twice and crashes the suite.
