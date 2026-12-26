@@ -204,6 +204,11 @@ def test_the_headline_does_not_claim_more_than_was_installed():
         "The updates you chose are installed",
         "1 package and 1 app were installed. 1 stays at the version you have.",
     )
+    # Nothing may be waiting for what is kept, and it is still not everything.
+    alone = _work(ZypperResult(packages=[TOOL], keeping=["prog"]))
+    assert head(alone) == (
+        "The updates you chose are installed", "1 package was installed."
+    )
     assert head(everything, left=1)[0] == "The updates you chose are installed"
     assert "except lib, which stays" in head(everything, skipped=["lib"])[1]
     assert "left out" in head(everything, declined=True)[1]

@@ -40,7 +40,8 @@ class Work:
     packages: list[Package] = field(default_factory=list)
     replaced: list[str] = field(default_factory=list)
     download: int = 0
-    # What stays behind, when the user keeps something.
+    # Whether the user keeps something, and which updates stay behind for it.
+    keeping: bool = False
     held: list[Package] = field(default_factory=list)
     flatpaks: list[FlatpakRef] = field(default_factory=list)
     firmware: list[FirmwareUpdate] = field(default_factory=list)
@@ -67,15 +68,22 @@ def work(
         return Work(**common)
     if option is None:
         # A clash that is being kept as it is holds packages back as well.
-        held = z.held if z.keeping else []
+        keeping = bool(z.keeping)
         return Work(
-            z.packages, z.replaced, z.download_size, held, confirm=confirm, **common
+            z.packages,
+            z.replaced,
+            z.download_size,
+            keeping,
+            z.held if keeping else [],
+            confirm=confirm,
+            **common,
         )
     keep = option.pick is Pick.KEEP
     return Work(
         (z.kept or []) if keep else z.settled,
         z.replaced,
         z.kept_download if keep else z.settled_download,
+        keep,
         z.held if keep else [],
         choice=option.title.partition(" and ")[0],
         pick=option.pick,
@@ -434,7 +442,7 @@ def finished_headline(
     declined: bool = False,
 ) -> tuple[str, str]:
     """*left* counts the updates that were on offer and not part of this one."""
-    partly = bool(w.held or skipped or left or declined)
+    partly = bool(w.keeping or skipped or left or declined)
     if restart:
         headline = RESTART_TO_FINISH
     else:

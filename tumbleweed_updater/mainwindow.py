@@ -1270,6 +1270,8 @@ class MainWindow(QMainWindow):
             # Not a failure, so back to the list, and the banner says why.
             self._run_declined = True
             screen.dismiss()
+            if not runner.changed:
+                self._render()  # nothing has, so the choice is still the one
         else:
             nothing = runner.installed_nothing or runner.nothing_installed
             screen.stop(message, offer_terminal=nothing)

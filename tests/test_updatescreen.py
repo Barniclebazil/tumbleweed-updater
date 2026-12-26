@@ -444,6 +444,18 @@ def test_stop_part_way(desk):
     assert marks["Install"] is Mark.STOPPED and marks["Flatpak apps"] is Mark.WAITING
 
 
+def test_stopping_before_anything_is_installed_goes_back_to_the_choice(desk):
+    w = desk.open()
+    w._btn_update.click()
+    assert _wait(lambda: w._screen.confirming)
+    w._btn_cancel.click()
+    desk.to_the_end()
+    # At once, although the check that follows is still running.
+    assert w._privileged.check_running and w._screen.mode is Mode.CHOICE
+    assert not w._btn_update.isEnabled()
+    assert "before it installed anything" in w._banner.label.text()
+
+
 # -- questions ---------------------------------------------------------------- #
 
 FAILS = START + (
