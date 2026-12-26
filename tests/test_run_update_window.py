@@ -122,6 +122,14 @@ def test_removing_anything_else_stops_it(monkeypatch, world, agreed):
     assert _not_started(world, _main(monkeypatch, "--window=3", f"--remove={agreed}"))
 
 
+def test_a_clash_can_be_settled_with_nothing_removed(monkeypatch, world):
+    assert _main(monkeypatch, "--window=3", "--remove=") == 0
+    assert _dups(world) == [["zypper", "--no-refresh", "dup", sources.SETTLE]]
+    world["calls"].clear()
+    world["trial"] = ZypperResult(packages=[_removal("prog")])
+    assert _not_started(world, _main(monkeypatch, "--window=3", "--remove="))
+
+
 def test_a_supplier_change_has_to_be_agreed_to(monkeypatch, world):
     world["trial"] = ZypperResult(
         packages=[_removal("prog"), _update("codec")], supplier_changes=["codec"]
@@ -164,7 +172,9 @@ def test_keeping_that_no_longer_works_stops_it(monkeypatch, world):
     [
         ["--remove=prog"],  # not without a window to have asked
         ["--window=3", "--remove=pr*"],
-        ["--window=3", "--remove="],
+        ["--window=3", "--keep="],
+        ["--window=3", "--switch="],
+        ["--window=3", "--remove=", "--keep=a"],
         ["--window=3", "--remove=prog,-y"],
         ["--window=3", "--keep=a", "--remove=b"],
         ["--window=3", "--remove=b", "--keep=a"],

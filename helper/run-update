@@ -19,7 +19,8 @@ Usage: run-update [--cleanup] [--window=N [--remove=NAMES] [--switch=NAMES] |
                 paths.PLAN_FILE, and do not start if it would ask about a clash
     --remove=NAMES, --switch=NAMES
                 the user chose to install everything, which removes exactly
-                NAMES and moves exactly NAMES to another supplier
+                NAMES and moves exactly NAMES to another supplier. "--remove="
+                alone if the clash can be settled without removing anything
     --keep=NAMES
                 the user chose to leave NAMES as they are and install the rest
     --flatpak   update the system-wide Flatpaks instead of running zypper;
@@ -460,6 +461,7 @@ class _Own:
         self.cleanup = False
         self.skip_slow = True
         self.window = ""  # the number of the update, or "" for the terminal
+        self.settle = False  # the user chose to install everything
         self.remove: list[str] = []
         self.switch: list[str] = []
         self.keep: list[str] = []
@@ -474,7 +476,7 @@ def _split_own_options(args: list[str]) -> tuple[_Own, list[str]]:
     rest = list(args)
     while rest:
         option, equals, value = rest[0].partition("=")
-        names = value.split(",")
+        names = [] if rest[0] == "--remove=" else value.split(",")
         if rest[0] == "--cleanup":
             mine.cleanup = True
         elif rest[0] == mirrorspeed.ALLOW_SLOW_MIRRORS:
@@ -486,9 +488,10 @@ def _split_own_options(args: list[str]) -> tuple[_Own, list[str]]:
             and mine.window
             and all(map(clash.VALID_NAME.fullmatch, names))
             and not (option != "--keep" and mine.keep)
-            and not (option == "--keep" and (mine.remove or mine.switch))
+            and not (option == "--keep" and mine.settle)
         ):
             setattr(mine, option[2:], names)
+            mine.settle = option != "--keep"
         else:
             break
         rest.pop(0)
@@ -508,7 +511,7 @@ def _plan(own: _Own, args: list[str]) -> tuple[statusfile.Plan, list[str], list[
         answer = clash.keep(own.keep, solver)
         if answer is not None:
             return statusfile.Plan(statusfile.GO, answer[0], own.window), [], answer[1]
-    elif own.remove or own.switch:
+    elif own.settle:
         trial, _ = sources.dry_run([*solver, sources.SETTLE])
         trial.replaced = clash.replaced(trial)
         going = set(sources.removals(trial.packages)) - set(trial.replaced)

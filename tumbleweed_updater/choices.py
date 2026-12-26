@@ -324,8 +324,10 @@ def helper_options(z: ZypperResult, pick: Pick | None) -> list[str]:
         return ["--keep=" + ",".join(keep)]
     if pick is not Pick.EVERYTHING:
         return []
-    lists = (("--remove=", z.would_remove), ("--switch=", z.supplier_changes))
-    return [option + ",".join(names) for option, names in lists if names]
+    options = ["--remove=" + ",".join(z.would_remove)]
+    if z.supplier_changes:
+        options.append("--switch=" + ",".join(z.supplier_changes))
+    return options
 
 
 def keeping_text(z: ZypperResult, until: str) -> str:

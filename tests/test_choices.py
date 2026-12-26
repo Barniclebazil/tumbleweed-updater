@@ -131,6 +131,9 @@ def test_the_helper_is_told_the_names_that_were_shown():
     assert options(z, Pick.EVERYTHING) == ["--remove=prog,helper", "--switch=codec"]
     assert options(z, Pick.KEEP) == ["--keep=prog,helper,codec"]
     assert options(z, None) == []
+    # A clash can also be settled with nothing removed, and the helper has to
+    # know that this has been agreed to.
+    assert options(_clash(going=()), Pick.EVERYTHING) == ["--remove="]
     # An ordinary update while something is being kept has to keep it too.
     assert options(apply_pause(_clash(), ["prog", "helper"]), None) == ["--keep=prog,helper"]
 
