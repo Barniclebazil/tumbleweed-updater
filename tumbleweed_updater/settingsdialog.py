@@ -170,7 +170,7 @@ class SettingsDialog(QDialog):
             "Firmware (the built-in software for your computer's hardware), "
             "such as the software inside an SSD or a graphics card. Some "
             "firmware updates take effect only after the computer restarts. "
-            "There is no snapshot to go back to, so the update always asks "
+            "There is no snapshot to roll back to, so the update always asks "
             "you before it installs firmware.\n\n"
             "Commands: fwupdmgr get-updates, fwupdmgr update"
         )
@@ -184,13 +184,14 @@ class SettingsDialog(QDialog):
         page = QWidget()
         grid = QFormLayout(page)
 
-        self._allow_vendor = QCheckBox("Allow packages to switch supplier")
+        self._allow_vendor = QCheckBox("Allow packages to change vendor")
         self._allow_vendor.setChecked(self._prefs.dup_allow_vendor_change)
         # zypper keeps a package with its vendor, not with the software source
         # it came from: it can move between sources from the same vendor.
         self._allow_vendor.setToolTip(
-            "Normally an update keeps each package from the same supplier, such "
-            "as openSUSE. Turn this on only if you use an extra software source "
+            "The vendor is whoever built a package. Normally each package is updated "
+            "only from the vendor it came from, such as openSUSE. Turn this on only "
+            "if you use an extra software source "
             "such as Packman (for multimedia codecs) and want its versions to "
             "replace openSUSE's. You are still asked before openSUSE's versions "
             "take the place of Packman's again.\n\n"
@@ -206,8 +207,8 @@ class SettingsDialog(QDialog):
             "Installs updates without stopping to ask whether to go ahead, and "
             "accepts licence agreements automatically. Flatpak apps are "
             "updated without asking too. Firmware updates still ask.\n\n"
-            "If packages in the update clash with each other, you are still "
-            "asked what to do, and nothing is installed before you choose.\n\n"
+            "If there is a package conflict, you are still asked what to do, and "
+            "nothing is installed before you decide.\n\n"
             "zypper options: -y --auto-agree-with-licenses\n"
             "flatpak option: -y"
         )
@@ -217,7 +218,7 @@ class SettingsDialog(QDialog):
         self._show_terminal.setChecked(self._prefs.show_terminal)
         self._show_terminal.setToolTip(
             "Shows everything the update prints, instead of a list of steps "
-            "that is ticked off. If packages clash with each other, you choose a "
+            "that is ticked off. If there is a package conflict, you choose a "
             "solution in the terminal.\n\n"
             "Without this, Show terminal in the window does the same for the "
             "update that is running."

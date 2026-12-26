@@ -13,7 +13,7 @@ file says, update it in the same piece of work.
 | [icons.md](docs/design/icons.md) | tray, window and launcher icons, the KWin transparency fault |
 | [updating.md](docs/design/updating.md) | `zypper dup` options, solver questions in the terminal, stopping, PAGER, Flatpak and firmware steps, restart, terminal, saved logs, progress bar |
 | [checking.md](docs/design/checking.md) | status file, package lock, slow servers, unreachable sources, deferral, notifications |
-| [choices.md](docs/design/choices.md) | clashes between packages, every question an update can ask, what is recommended and why |
+| [choices.md](docs/design/choices.md) | conflicts between packages, every question an update can ask, what is recommended and why |
 | [window.md](docs/design/window.md) | module split, layout, update screen, banner, Settings, terminal themes |
 | [privileges.md](docs/design/privileges.md) | polkit actions, pkexec, snapshots |
 | [cleanup.md](docs/design/cleanup.md) | the Clean up window: finding, sorting and removing unneeded and orphaned packages |
@@ -81,8 +81,8 @@ updatescreen.py  steps, choices     helper/snapshots-manage
 | `updatelist.py` | Rows of the update list and the group tickboxes. | [window](docs/design/window.md) |
 | `updatescreen.py` | The update screen: follows the runner, keeps the state and the user's answer. | [window](docs/design/window.md) |
 | `runscreen.py`, `runview.py` | What that screen shows (steps, list, headlines), and the widgets that draw it. | [window](docs/design/window.md) |
-| `clash.py` | Works out both answers to a clash, remove or keep, with dry runs. | [choices](docs/design/choices.md) |
-| `choices.py` | The recommended answer to a clash or a question, and the words for it. | [choices](docs/design/choices.md) |
+| `clash.py` | Works out both answers to a conflict, remove or keep, with dry runs. | [choices](docs/design/choices.md) |
+| `choices.py` | The recommended answer to a conflict or a question, and the words for it. | [choices](docs/design/choices.md) |
 | `questions.py` | Recognises a question of zypper, Flatpak or fwupdmgr by its shape, in any language. | [choices](docs/design/choices.md) |
 | `settings.py`, `settingsdialog.py` | `Prefs` and `QSettings`; the dialog has Checking, Updating and Appearance tabs. | [window](docs/design/window.md) |
 | `termthemes.py`, `konsole.py` | Terminal themes, including "Same as Konsole". | [window](docs/design/window.md) |
@@ -94,7 +94,7 @@ updatescreen.py  steps, choices     helper/snapshots-manage
 | `restart.py` | Whether a restart is waiting: `/run/reboot-needed`, or the boot id for firmware. | [updating](docs/design/updating.md) |
 | `dupargs.py` | Allow-list of `zypper dup` options; `SOLVER_FLAGS` are those the check also takes. | [updating](docs/design/updating.md) |
 | `sources.py` | Parsers and checks for zypper, Flatpak and firmware. | [checking](docs/design/checking.md) |
-| `leftovers.py` | Which packages a clash would remove are still wanted. | [updating](docs/design/updating.md) |
+| `leftovers.py` | Which packages a conflict would remove are still wanted. | [updating](docs/design/updating.md) |
 | `statusfile.py` | The schema between the two halves, including `solver_args`. | [checking](docs/design/checking.md) |
 | `intervals.py` | Label to `OnCalendar=` map for the timer. | [checking](docs/design/checking.md) |
 | `packagekit.py`, `workers.py` | Waits for zypper's lock; background checks off the UI thread. | [checking](docs/design/checking.md) |
@@ -160,8 +160,8 @@ Each of these can be broken without a test or an error showing it at once.
 2. No dot on the updates icon. Do not put it back without asking.
 3. In the banner, orange means something is wrong with this computer. An
    unreachable source is not orange.
-4. An update is shown as "Steps and list", a clash is answered there, each answer has
-   an (i), and the terminal can be shown at any time. After "Keep", the same clash is
+4. An update is shown as "Steps and list", a conflict is answered there, each answer has
+   an (i), and the terminal can be shown at any time. After "Hold", the same conflict is
    not raised for a week, but other updates are.
 
 ## Privilege model
@@ -226,7 +226,10 @@ the source tarball. See `promo/README.md`.
    `intervals.FAILURES`).
 4. Questions go through `dialogs.ask()`, whose buttons are named for what they
    do rather than Yes and No.
-5. The `plain-words` skill checks new wording.
+5. Conflicts, holds, vendors and dependencies are called by those names, as the table in
+   [choices.md](docs/design/choices.md), section 1.1, sets out. "All updates" is everything
+   the check found, and "the other updates" are those left when packages are on hold.
+6. The `plain-words` skill checks new wording.
 
 ### Preferences and tests
 

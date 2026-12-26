@@ -36,7 +36,7 @@ The same preference, `dup_non_interactive`, also gives both Flatpak steps `-y`
 `MainWindow._start_update()`), so Flatpak stops asking "Proceed with these
 changes?". The solver-question override above does not touch it, since that
 question is about zypper's solver only. `-y` is zypper's non-interactive mode,
-and on a clash between packages its answer is cancel (`(c): c`, exit 4), not the
+and on a conflict between packages its answer is cancel (`(c): c`, exit 4), not the
 first solution; that would be `--force-resolution`, which is not on the
 allow-list.
 
@@ -56,7 +56,7 @@ Changing those options in Settings starts a check at once.
 ## 2 Questions from the solver
 
 A question from the solver is a state, not an error. The check's dry run is
-`--non-interactive`, so a clash (or programs whose source has gone) stops it at
+`--non-interactive`, so a conflict (or programs whose source has gone) stops it at
 "Choose from above solutions" with nothing listed.
 `sources.parse_zypper_dup_xml()` sets `ZypperResult.needs_decision` for that (a
 `<prompt>` with no `<install-summary>`), carried through `statusfile`, and
@@ -72,14 +72,14 @@ out. That run goes through `settings.interactive_dup_args()`, dropping
 user to type a number.
 
 `clash.explain()` works out what the question comes to. It repeats
-the dry run with `--force-resolution`, which lets zypper settle the clash
+the dry run with `--force-resolution`, which lets zypper settle the conflict
 itself, and stores the resulting list in `ZypperResult.settled`. The list of updates
-shows it under "System packages (waiting for your choice)" and does not
+shows it under "System packages (waiting for your decision)" and does not
 count it, since it depends on the answer. `helper/check` does this only when
 every software source answered: with one missing, zypper would remove whatever
 came from it.
 
-`--force-resolution` is not in `dupargs.py`, because it settles a clash by removing
+`--force-resolution` is not in `dupargs.py`, because it settles a conflict by removing
 programs without asking. A real update gets it only from `run-update --remove=`, after the
 user has seen which packages go and a dry run has removed exactly those.
 
@@ -97,7 +97,7 @@ leftover when all of these are true:
 Everything else, and everything when rpm gives no answer, counts as wanted.
 `wording.question_text()` then has four notices: leftovers only (the banner
 offers Update now), something still wanted (the banner advises waiting and
-offers only the reminders), a clash that removes nothing, and
+offers only the reminders), a conflict that removes nothing, and
 `sources.NEEDS_A_DECISION` when the second dry run failed. The notice says that no
 other software uses a leftover and does not call the removal safe, because
 ghc-skylighting, for example, also has a command that somebody could use.
@@ -122,7 +122,7 @@ database:
 `wording._how_to_answer()` explains zypper's solutions in the terminal by how
 they begin, and never by number, because zypper numbers them itself and the
 order changes. It gives every package name in full, since the window's list is
-hidden during an update. The first solution of the clash above ran to 31 lines,
+hidden during an update. The first solution of the conflict above ran to 31 lines,
 which pushes that explanation out of sight, so while the question is asked the
 banner says why the packages are there, that nothing uses them, and which
 solution to choose (`Facts.answering`, `wording.answering_text()`). The user

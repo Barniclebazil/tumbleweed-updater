@@ -174,7 +174,7 @@ def test_a_waiting_choice_is_notified_once_in_the_window_s_words():
     counted(3)
     counted(0, True)
     counted(0, True)
-    assert fake.tray.messages == ["Updates are waiting for a choice from you"]
+    assert fake.tray.messages == ["A package conflict needs your decision"]
 
 
 def test_the_first_count_after_a_deferral_is_the_reminder():
@@ -206,7 +206,7 @@ def test_quitting_during_an_update_says_what_becomes_of_it(monkeypatch, outlives
     assert not Application._confirm_leaving(
         SimpleNamespace(window=window), "Quit", "Quit"
     )
-    assert ("it carries on without the app" in asked[0]) is outlives
+    assert ("it continues without the app" in asked[0]) is outlives
     window.runner_active = False
     assert Application._confirm_leaving(SimpleNamespace(window=window), "Quit", "Quit")
     assert len(asked) == 1

@@ -12,17 +12,17 @@ Features:
    of an update.
 3. Shows an update as a list of steps beside a list of the packages, which is
    ticked off as they are installed. `zypper`'s questions come up with a button for
-   each answer and a suggestion. When packages clash, the window shows what each
-   answer does before anything starts: remove the packages that are in the way and
-   install everything, or keep them and install the rest. It says whether you
-   installed them or other software uses them. After Keep, you are not asked about
-   the same clash for a week.
+   each answer and a suggestion. When there is a package conflict, the window shows
+   what each answer does before anything starts: remove the packages and install all
+   updates, or hold them at the currently installed version and install the other
+   updates. It says whether you installed them or another package needs them. After
+   Hold, you are not asked about the same conflict for a week.
 4. Has the terminal behind it. Show terminal brings up `zypper`'s own output at any
    time. With "Show the terminal while updating" on in Settings, every update runs
    there, and you answer `zypper`'s prompts as if you had run `zypper dup` yourself.
 5. Stops between packages. Stop update lets `zypper` finish the package it is
    installing and then stops it. If the app quits during a system update, the
-   update carries on without it, and stops only if it needs an answer.
+   update continues without it, and stops only if it needs an answer.
 6. Takes Btrfs snapshots through `zypper` itself via `snapper-zypp-plugin`, the
    same pre/post snapshots a manual `sudo zypper dup` produces. The app warns if
    that plugin is missing.
@@ -110,10 +110,10 @@ time. That is why item 2 above, and not item 1, is the real fix.
 
    ![Update list](screenshots/update-list.png)
 
-2. The choice shown when installing every update would remove a program you
+2. The choice shown when installing all updates requires removing a program you
    use. The (i) beside each answer explains what it does.
 
-   ![Choice between keeping and removing a program](screenshots/update-choice.png)
+   ![Choice between holding and removing a program](screenshots/update-choice.png)
 
 3. An update in progress, as steps and a list. "Show terminal" switches to
    what `zypper` prints.
@@ -141,7 +141,7 @@ It also recommends a polkit agent (`polkit-kde-agent-6`), `flatpak`, and
 
 Bring the system up to date first. Tumbleweed's servers only carry the newest
 version of each package, so installing on a system that is behind pulls in a
-newer Qt than the desktop was built with, and `zypper` stops with a clash.
+newer Qt than the desktop was built with, and `zypper` stops with a conflict.
 
 ```sh
 sudo zypper dup

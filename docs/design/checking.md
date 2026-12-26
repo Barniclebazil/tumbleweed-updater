@@ -10,7 +10,7 @@ notifications. How the banner is drawn is in [window.md](window.md).
 `helper/check` writes it; `app.py` watches it with `QFileSystemWatcher` and
 feeds it to the window via `MainWindow.apply_zypper_status()`. It also records
 the solver options the list was worked out with (`solver_args`, see
-[updating.md](updating.md)), and for a clash both answers (`settled`, `kept` and the
+[updating.md](updating.md)), and for a conflict both answers (`settled`, `kept` and the
 fields beside them, see [choices.md](choices.md), section 2). `run-update --window` writes
 a second file, `plan.json`, in the same form.
 
@@ -300,7 +300,7 @@ never hidden, and neither is the Update button, which stays live
 (`_system_update_possible()`), so a question put off is a choice not to be
 nagged, not a way to lose the only place it can be answered.
 
-"Keep" on the update screen is not a deferral. It quietens one clash for a week, and the
+"Hold" on the update screen is not a deferral. It quietens one conflict for a week, and the
 other updates are shown and counted as usual ([choices.md](choices.md), section 2.5).
 
 This exists for 2026-10-23, when Tumbleweed published Qt 6.12 before the rebuilt

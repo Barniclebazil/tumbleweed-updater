@@ -153,6 +153,49 @@ def _from_extra(names: Iterable[str]) -> dict[str, str]:
     }
 
 
+def _vendor_name(vendor: str) -> str:
+    """A vendor as the window names it, or "" for one that is only an address."""
+    for name, word in EXTRA_SUPPLIERS.items():
+        if word in vendor.lower():
+            return name
+    return "openSUSE" if vendor == "openSUSE" else ""
+
+
+def _from_and_to(names: list[str], solver_args: list[str]) -> list[str]:
+    """The vendor all of *names* have now and the one they would get, or [].
+
+    Only zypper's text output with --details says it: "old -> new" on the last
+    line about each package (measured, 1.14.101). The XML names the source."""
+    try:
+        out = subprocess.run(
+            [
+                *("zypper", "--non-interactive", "--no-refresh", "dup", "--dry-run"),
+                *("--details", *solver_args),
+            ],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=120,
+            env={**os.environ, "LC_ALL": "C"},
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    changes: dict[str, tuple[str, str]] = {}
+    name, listed = "", False
+    for line in out.splitlines():
+        if not line.strip():
+            listed = False
+        elif re.match(r"The following .* change vendor:", line):
+            listed = True
+        elif listed and not line.startswith(" "):
+            name = line.strip()
+        elif listed and " -> " in line:
+            old, _, new = line.strip().partition(" -> ")
+            changes[name] = (_vendor_name(old), _vendor_name(new))
+    pairs = {changes.get(name, ("", "")) for name in names}
+    return list(pairs.pop()) if len(pairs) == 1 and all(min(pairs)) else []
+
+
 def _switched_on(suppliers: Iterable[str]) -> dict[str, bool]:
     """Whether a software source of each of *suppliers* is in use here.
 
@@ -302,6 +345,9 @@ def explain(result: ZypperResult, solver_args: list[str] | None = None) -> None:
 
     result.settled, result.settled_download = trial.packages, trial.download_size
     result.supplier_changes = changes
+    if changes:
+        settle = [] if trial is result else [SETTLE]
+        result.vendor_change = _from_and_to(changes, [*solver_args, *settle])
     result.replaced = list(trial.replaced)
     result.still_wanted = wanted
     result.commands = {

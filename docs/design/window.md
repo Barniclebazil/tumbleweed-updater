@@ -56,7 +56,7 @@ failed and `wording.RESTART_TO_FINISH` when a restart is waiting.
 
 The user chose the "Steps and list" layout on 26 December 2026 from a set of mock-ups: the
 steps of the update on the left, and on the right what is happening now above the list of
-packages. The user also decided that a clash is answered here, that each answer has an (i)
+packages. The user also decided that a conflict is answered here, that each answer has an (i)
 that explains what it does, and that the terminal can be shown at any time.
 
 `runscreen.Mode` has four states:
@@ -82,7 +82,7 @@ update had before the screen existed, and the user answers zypper there. It is u
 
 1. the user presses "Choose in the terminal…", or has "Show the terminal while updating"
    on in Settings;
-2. the check could not work out what the answers to a clash come to;
+2. the check could not work out what the answers to a conflict come to;
 3. a typed option such as `--dry-run` means that nothing is installed. The choice is not
    shown then either, because the answer would not be carried out.
 

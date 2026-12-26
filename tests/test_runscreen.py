@@ -43,9 +43,9 @@ def _marks(steps):
 def test_the_work_is_what_the_chosen_answer_does():
     everything, keep = _work(pick=Pick.EVERYTHING), _work(pick=Pick.KEEP)
     assert everything.packages == CLASH.settled and not everything.held
-    assert everything.choice == "Remove it"
+    assert everything.choice == "Remove prog"
     assert (keep.packages, keep.download) == ([TOOL], 3_131_035)
-    assert keep.held == [LIB] and keep.choice == "Keep it"
+    assert keep.held == [LIB, GONE] and keep.choice == "Hold prog"
     none = _work(system=False, flatpaks=[GIMP])
     assert not none.packages and not none.choice and none.flatpaks == [GIMP]
 
@@ -54,13 +54,13 @@ def test_steps_with_nothing_to_do_are_left_out():
     names = lambda w, mode=Mode.RUNNING: [s.name for s in runscreen.steps(w, mode)]
     everything = _work(pick=Pick.EVERYTHING, confirm=True, flatpaks=[GIMP], firmware=[MOUSE])
     assert names(everything, Mode.CHOICE) == [
-        "Your choice", "Get ready", "Confirm", "Download", "Install", "Finish off",
+        "Your choice", "Prepare", "Confirm", "Download", "Install", "Finish",
         "Flatpak apps", "Firmware",
     ]
     assert names(Work(system=False, flatpaks=[GIMP])) == ["Flatpak apps"]
     assert "Download" not in names(Work([GONE]))
     # Before an answer is selected there is nothing to download yet.
-    assert names(Work(), Mode.CHOICE) == ["Your choice", "Get ready"]
+    assert names(Work(), Mode.CHOICE) == ["Your choice", "Prepare"]
 
 
 def test_the_marks_follow_the_stage():
@@ -70,17 +70,17 @@ def test_the_marks_follow_the_stage():
     assert set(before.values()) == {Mark.WAITING}
     running = runscreen.steps(w, Mode.RUNNING, Stage.INSTALL, lambda s: 83)
     assert _marks(running) == {
-        "Your choice": Mark.DONE, "Get ready": Mark.DONE, "Download": Mark.DONE,
-        "Install": Mark.BUSY, "Finish off": Mark.WAITING, "Flatpak apps": Mark.WAITING,
+        "Your choice": Mark.DONE, "Prepare": Mark.DONE, "Download": Mark.DONE,
+        "Install": Mark.BUSY, "Finish": Mark.WAITING, "Flatpak apps": Mark.WAITING,
     }
     assert {s.name: s.note for s in running} == {
-        "Your choice": "Remove it", "Get ready": "1 min 23 s", "Download": "19.1 MB",
-        "Install": "4 changes", "Finish off": "", "Flatpak apps": "1 app",
+        "Your choice": "Remove prog", "Prepare": "1 min 23 s", "Download": "19.1 MB",
+        "Install": "4 changes", "Finish": "", "Flatpak apps": "1 app",
     }
     asking = runscreen.steps(w, Mode.RUNNING, Stage.INSTALL, asking=True)
     assert _marks(asking)["Install"] is Mark.ASKING
     stopped = _marks(runscreen.steps(w, Mode.STOPPED, Stage.INSTALL))
-    assert stopped["Install"] is Mark.STOPPED and stopped["Finish off"] is Mark.WAITING
+    assert stopped["Install"] is Mark.STOPPED and stopped["Finish"] is Mark.WAITING
 
 
 def test_a_step_that_stop_dropped_is_not_ticked_off():
@@ -101,8 +101,8 @@ def test_the_list_puts_removals_first_and_names_what_stays():
     done = [g.title for g in runscreen.groups(w, done=True)]
     assert done[:3] == ["Removed (1)", "Installed (1)", "Updated (2)"]
     keep = runscreen.groups(_work(pick=Pick.KEEP))
-    assert [g.title for g in keep] == ["To be updated (1)", "Staying at the version you have (1)"]
-    assert keep[1].rows[0].version == "1-1"
+    assert [g.title for g in keep] == ["To be updated (1)", "Held at the currently installed version (2)"]
+    assert [(r.name, r.version) for r in keep[1].rows] == [("lib", "1-1"), ("prog", "1-1")]
 
 
 def test_a_replaced_package_is_not_called_removed():
@@ -129,7 +129,7 @@ def _row(place=None, step="", going=False):
         # zypper does not mention every package it replaces.
         (_row(1), {"succeeded": {"zypper"}, "ended": True}, (State.DONE, "Installed")),
         (_row(2), {"succeeded": {"zypper"}, "ended": True}, (State.SKIPPED, "Left out")),
-        (_row(), {}, (None, "Kept")),
+        (_row(), {}, (None, "Held")),
         (_row(step="firmware"), {}, (State.WAITING, "Waiting")),
         (_row(step="zypper"), {}, (State.BUSY, "Updating")),
         (_row(step="firmware"), {"ended": True}, (State.SKIPPED, "Not done")),
@@ -180,7 +180,7 @@ def test_what_is_happening_now():
 def test_the_summary_before_confirming_mentions_what_comes_later():
     w = _work(pick=Pick.EVERYTHING, confirm=True, flatpaks=[GIMP], firmware=[MOUSE])
     text = runscreen.confirm_text(w)
-    assert text.startswith("1 package is removed, 2 are updated and 1 is added.")
+    assert text.startswith("2 updates and 1 new package are installed, and 1 package is removed.")
     assert "1 Flatpak app and the firmware are updated, and you are asked" in text
     assert "After that" not in runscreen.confirm_text(_work(pick=Pick.KEEP))
 
@@ -199,12 +199,13 @@ def test_the_headline_does_not_claim_more_than_was_installed():
 
     everything, keep = _work(pick=Pick.EVERYTHING), _work(pick=Pick.KEEP, flatpaks=[GIMP])
     assert head(everything) == (
-        "Your system is up to date", "Everything was installed in 1 min 36 s."
+        "Your system is up to date", "All updates were installed in 1 min 36 s."
     )
     assert head(everything, restart=True)[0] == "Restart to finish updating"
     assert head(keep) == (
         "The updates you chose are installed",
-        "1 package and 1 app were installed. 1 stays at the version you have.",
+        "1 package and 1 app were installed. 2 packages stay at the currently installed "
+        "version.",
     )
     # Nothing may be waiting for what is kept, and it is still not everything.
     alone = _work(ZypperResult(packages=[TOOL], keeping=["prog"]))

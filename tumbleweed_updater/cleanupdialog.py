@@ -35,8 +35,8 @@ from .wording import day, names_text
 
 INTRODUCTION = (
     "Open a group to see its packages, and tick the ones to remove. They were "
-    "installed automatically for other software, and nothing else that is "
-    "installed needs them now."
+    "installed automatically as dependencies, and no other installed package "
+    "needs them any more."
 )
 LEFTOVERS = "No sign that anything uses these"
 DOUBTFUL = "You may be using these"
@@ -64,7 +64,7 @@ SAVED = "The list is saved under Saved logs in the menu."
 NOT_KNOWN = "It is not known which of these packages were removed."
 BUSY = "Wait until the current check or update has finished, then try again."
 WITH_SNAPSHOT = (
-    "A snapshot is taken first, so you can go back if something stops working "
+    "A snapshot is taken first, so you can roll back if something stops working "
     "(Menu, then Snapshots…). The disk space becomes free only when the "
     "snapshots that still contain these packages have been deleted, which "
     "normally happens by itself over time."
@@ -86,13 +86,13 @@ def why_text(item: Item) -> str:
         Why.IN_MENU: "Is in the application menu",
         Why.COMMAND: f"Includes the command {item.detail}",
         Why.SERVICE: "Includes a program that runs in the background",
-        Why.GOES_WITH: f"Belongs to {item.detail}, which is staying",
-        Why.ADDED_FOR: "Was added for a device or for other software",
+        Why.GOES_WITH: f"Belongs to {item.detail}, which stays installed",
+        Why.ADDED_FOR: "Was added for a device or another package",
         Why.OTHER_FILES: "Includes files that other programs may use",
-        Why.NEEDED_BY: f"Used by {item.detail}, also in this list",
+        Why.NEEDED_BY: f"Needed by {item.detail}, also in this list",
         Why.ADDED_TO: f"Belongs to {item.detail}, also in this list",
         Why.NO_SOURCE: "No active software source has it",
-        Why.IN_USE: f"Cannot be removed here: used by {item.detail}",
+        Why.IN_USE: f"Cannot be removed here: needed by {item.detail}",
         Why.SEVERAL: "Cannot be removed here: has several versions",
     }[item.why]
 

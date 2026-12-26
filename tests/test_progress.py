@@ -286,7 +286,7 @@ def test_a_line_that_never_ends_keeps_only_a_small_tail():
 
 def test_the_text_above_the_bar():
     label = "Updating the system"
-    assert describe(label, Snapshot(Phase.WAITING)) == "Updating the system: getting ready"
+    assert describe(label, Snapshot(Phase.WAITING)) == "Updating the system: preparing"
     assert (
         describe(label, Snapshot(Phase.DOWNLOADING, 12, 345))
         == "Updating the system: downloading 12 of 345 packages"
@@ -301,7 +301,7 @@ def test_the_text_above_the_bar():
     )
     assert (
         describe(label, Snapshot(Phase.FINISHING, 3, 3))
-        == "Updating the system: finishing off"
+        == "Updating the system: finishing"
     )
     assert (
         describe(label, Snapshot(Phase.INSTALLING, 40, 360), step=1, steps=3)

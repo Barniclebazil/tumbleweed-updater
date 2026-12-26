@@ -187,10 +187,10 @@ def test_the_zypper_step_reports_its_progress(app):
 
     texts = [text for text, _value, _maximum in seen]
     # One bar from start to end: empty while getting ready, never moving.
-    assert seen[0] == ("Updating the system: getting ready", 0, 1000)
+    assert seen[0] == ("Updating the system: preparing", 0, 1000)
     assert "Updating the system: downloading 2 of 2 packages" in texts
     assert "Updating the system: installing 1 of 2 packages" in texts
-    assert seen[-1] == ("Updating the system: finishing off", COUNTED_UPTO, 1000)
+    assert seen[-1] == ("Updating the system: finishing", COUNTED_UPTO, 1000)
     assert all(maximum == 1000 for _text, _value, maximum in seen)
     counted = [value for _text, value, _maximum in seen]
     assert counted == sorted(counted), "the bar never goes backwards"
@@ -220,7 +220,7 @@ def test_after_the_last_package_the_bar_creeps_on_by_the_clock(app, monkeypatch)
     script = "printf '(1/1) Installing: a-1.0 [done]\\n'; echo SCRIPTS; sleep 30"
     runner.start([Step("Updating the system", ["/bin/sh", "-c", script], counts_packages=True)])
     assert _wait(lambda: "SCRIPTS" in term.buffer_text())
-    assert _wait(lambda: seen[-1] == ("Updating the system: finishing off", COUNTED_UPTO, 1000))
+    assert _wait(lambda: seen[-1] == ("Updating the system: finishing", COUNTED_UPTO, 1000))
 
     clock.now += 60
     assert _wait(lambda: seen[-1][1] > COUNTED_UPTO)
@@ -262,7 +262,7 @@ def test_a_run_of_several_steps_says_which_step_it_is_on(app):
     assert _wait(lambda: done != [])
 
     texts = [text for text, _value, _maximum in seen]
-    assert "Updating the system: getting ready (step 1 of 2)" in texts
+    assert "Updating the system: preparing (step 1 of 2)" in texts
     assert "Updating your Flatpak apps (step 2 of 2)" in texts
 
 

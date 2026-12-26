@@ -129,8 +129,8 @@ _OK_EXITS = (0, 102, 103, _SCRIPT_FAILED)
 # not started: the window treats both as "nothing was installed".
 _NOT_STARTED = 4
 _NOT_WHAT_WAS_SHOWN = (
-    "Not started: this update would not do what was shown any more. Nothing "
-    "has been installed."
+    "Not started: this update would no longer make the changes that were shown. "
+    "Nothing has been installed."
 )
 
 # Printed when an upgrade that skipped slow servers fails and one was too slow. If every server fell
@@ -768,7 +768,7 @@ def _refresh_and_upgrade(args: list[str], own: _Own) -> int:
         else:
             _heading("Some software sources could not be checked")
         _heading(
-            "Carrying on. For these, the details already saved on this computer "
+            "Continuing. For these, the details already saved on this computer "
             "are used instead."
         )
 

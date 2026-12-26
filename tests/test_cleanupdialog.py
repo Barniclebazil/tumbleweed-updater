@@ -173,7 +173,7 @@ def test_packages_there_for_a_doubtful_one_sit_below_it(make):
     row = dialog._rows["skylighting"]
     assert {row.child(i).text(0) for i in range(row.childCount())} == {"regex", "text"}
     assert row.text(3) == "Includes the command skylighting"
-    assert dialog._rows["text"].text(3) == "Used by regex, also in this list"
+    assert dialog._rows["text"].text(3) == "Needed by regex, also in this list"
 
 
 def test_an_orphan_can_be_ticked_unless_something_uses_it(make):
@@ -185,7 +185,7 @@ def test_an_orphan_can_be_ticked_unless_something_uses_it(make):
     assert free.checkState(0) == Qt.Checked
     assert free.text(3) == "No active software source has it"
     assert used.data(0, Qt.CheckStateRole) is None
-    assert used.text(3) == "Cannot be removed here: used by vlc"
+    assert used.text(3) == "Cannot be removed here: needed by vlc"
 
 
 def test_a_group_of_orphans_that_all_have_to_stay_has_no_tickbox(make):

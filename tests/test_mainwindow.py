@@ -1128,7 +1128,7 @@ def test_a_question_keeps_the_update_button_live(window):
 
     assert window._btn_update.isEnabled()
     assert window._chk_system.isEnabled() and window._chk_system.isChecked()
-    assert window._headline.text() == "Updates are waiting for a choice from you"
+    assert window._headline.text() == "A package conflict needs your decision"
 
 
 def test_a_question_is_explained_without_orange(window):
@@ -1146,7 +1146,7 @@ def test_a_question_asks_for_attention_in_the_tray(window):
     _apply(window, needs_decision=True)
 
     assert seen[-1] == (
-        TrayState.UPDATES, "Updates are waiting for a choice from you"
+        TrayState.UPDATES, "A package conflict needs your decision"
     )
 
 
@@ -1161,7 +1161,7 @@ def test_the_run_that_answers_a_question_is_allowed_to_ask(window, monkeypatch):
     assert "-y" not in argv and "--no-confirm" not in argv
     # The licence answer is a different question, already settled in Settings.
     assert "--auto-agree-with-licenses" in argv
-    assert "needs a choice from you" in window._terminal.buffer_text()
+    assert "A package conflict needs your decision" in window._terminal.buffer_text()
 
 
 def test_an_ordinary_run_still_honours_no_confirm(window, monkeypatch):
@@ -1389,7 +1389,7 @@ def test_the_row_shows_what_the_runner_reports(window):
 def test_the_row_goes_when_the_run_ends_however_it_ends(window):
     for ok, message in ((True, "All updates completed."), (False, "The system update did not finish.")):
         window._set_running(True)
-        window._runner.progressChanged.emit("Updating the system: getting ready", 0, 1000)
+        window._runner.progressChanged.emit("Updating the system: preparing", 0, 1000)
 
         window._on_run_finished(ok, message)
 
@@ -2102,7 +2102,7 @@ def test_a_question_lists_what_would_change_without_counting_it(window):
         ],
     )
     group = window._tree.topLevelItem(0)
-    assert group.text(0) == "System packages (waiting for your choice)"
+    assert group.text(0) == "System packages (waiting for your decision)"
     assert [group.child(i).text(0) for i in range(2)] == [
         "To be removed (1)", "To be updated (1)"
     ]
@@ -2134,13 +2134,13 @@ def test_the_banner_follows_a_question_through_the_update(window, monkeypatch):
         settled=[Package("ghc-pandoc", Action.REMOVE, "", "3.14", "x86_64")],
     )
     _start_update(window, monkeypatch)
-    assert window._banner.label.text().startswith("ghc-pandoc was added automatically")
+    assert window._banner.label.text().startswith("ghc-pandoc was installed automatically")
     assert not _the_remind_buttons_are_showing(window)
 
     window._runner.nothing_installed = True
     window._on_run_finished(False, "The system update ended before it installed anything.")
     text = window._banner.label.text()
-    assert "ended before" in text and "1 package cannot stay" in text
+    assert "ended before" in text and "requires removing 1 package" in text
     assert "#f67400" not in window._banner.styleSheet()
 
     # A real failure still is one.

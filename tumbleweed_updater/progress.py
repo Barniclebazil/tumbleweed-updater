@@ -262,7 +262,7 @@ def describe(label: str, snapshot: Snapshot | None, step: int = 1, steps: int = 
     if snapshot is None:
         return f"{label}{where}"
     if snapshot.phase is Phase.WAITING:
-        what = "getting ready"
+        what = "preparing"
     elif snapshot.phase is Phase.DOWNLOADING and not snapshot.total:
         what = "downloading packages"
     elif snapshot.phase is Phase.DOWNLOADING:
@@ -270,5 +270,5 @@ def describe(label: str, snapshot: Snapshot | None, step: int = 1, steps: int = 
     elif snapshot.phase is Phase.INSTALLING:
         what = f"installing {snapshot.done} of {_packages(snapshot.total)}"
     else:
-        what = "finishing off"
+        what = "finishing"
     return f"{label}: {what}{where}"

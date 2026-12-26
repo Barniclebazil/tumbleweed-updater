@@ -100,9 +100,11 @@ what the reader types.
 2. No "repository" or "repo". Say "software source". Exception: the real name
    of something the user has to find, quoted exactly, such as YaST's "Software
    Repositories" page. Do not report that.
-3. No "metadata" or "refresh". Other jargon ("zypp", "solver", "vendor",
-   "dependency", "lock" for zypper's lock) is not banned by name. Flag it as a
-   judgement call when a plainer word would do.
+3. No "metadata" or "refresh". Other jargon ("zypp", "solver", "lock" for zypper's
+   lock) is not banned by name. Flag it as a judgement call when a plainer word
+   would do. "Conflict", "hold", "vendor" and "dependency" are the user's choice
+   (docs/design/choices.md, section 1.1). Report the words in the last column of
+   that table, and a "vendor" that the same screen does not explain.
 4. No exit codes, pids, aliases, file paths or command names. Name a source by
    its display name and never by its alias. Name a lock holder in words, as
    `wording.locked_text()` does, and not by pid.

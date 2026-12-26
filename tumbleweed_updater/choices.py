@@ -17,7 +17,14 @@ from enum import Enum
 from .clash import OWN, vital
 from .questions import Kind, Question, by_number
 from .sources import Action, Package, ZypperResult
-from .wording import _it, _why_it_is_here, _why_it_matters, count, names_text
+from .wording import (
+    _it,
+    _requires_removing,
+    _why_it_is_here,
+    _why_it_matters,
+    count,
+    names_text,
+)
 
 SUGGESTED = "Suggested"
 
@@ -26,7 +33,7 @@ PAUSE_DAYS = 7
 
 
 class Pick(Enum):
-    EVERYTHING = "everything"  # remove, or switch supplier, and install it all
+    EVERYTHING = "everything"  # remove, or change vendor, and install all updates
     KEEP = "keep"
 
 
@@ -34,6 +41,8 @@ class Pick(Enum):
 class Option:
     pick: Pick
     title: str
+    # The first half of the title, for the list of steps.
+    short: str
     text: str
     suggested: bool
     # What the (i) button opens.
@@ -78,33 +87,57 @@ def tally(packages: list[Package], replaced: Sequence[str] = ()) -> tuple[int, i
     return kinds["gone"], kinds["updated"], kinds["added"]
 
 
+def _installed(updated: int, added: int, every: bool) -> str:
+    """ "All 79 updates and 1 new package are installed" """
+    parts = []
+    if updated:
+        both = {1: "The update", 2: "Both updates"}.get(updated, f"All {updated} updates")
+        parts.append(both if every else count(updated, "update"))
+    if added:
+        parts.append(count(added, "new package"))
+    return f"{' and '.join(parts)} {'is' if updated + added == 1 else 'are'} installed"
+
+
+def _changes_text(
+    packages: list[Package], replaced: Sequence[str] = (), every: bool = False
+) -> str:
+    """ "38 updates and 1 new package are installed, and 2 packages are removed." """
+    gone, updated, added = tally(packages, replaced)
+    removed = f"{count(gone, 'package')} {'is' if gone == 1 else 'are'} removed"
+    if not (updated or added):
+        return f"{removed}." if gone else "No updates are installed."
+    joint = ", and" if updated and added else " and"
+    return (
+        f"{_installed(updated, added, every)}{joint} "
+        f"{removed if gone else 'nothing is removed'}."
+    )
+
+
+def _download_text(n: int) -> str:
+    return f" {size_text(n)} to download." if n else ""
+
+
 def outcome_text(
     packages: list[Package], download: int, replaced: Sequence[str] = ()
 ) -> str:
-    """ "2 packages are removed, 38 are updated and 1 is added. 19.1 MB to download." """
-    gone, updated, added = tally(packages, replaced)
-    if not (gone or updated or added):
-        return "Nothing is updated."
-    text = _counted(gone, updated, added)
-    text = f"{text}." if gone else f"Nothing is removed and {text}."
-    return f"{text} {size_text(download)} to download." if download else text
+    """ "38 updates are installed and 2 packages are removed. 19.1 MB to download." """
+    return _changes_text(packages, replaced) + _download_text(download)
 
 
-def _counted(gone: int, updated: int, added: int) -> str:
-    """ "2 packages are removed, 38 are updated and 1 is added" """
-    parts = []
-    for n, word in ((gone, "removed"), (updated, "updated"), (added, "added")):
-        if n:
-            subject = str(n) if parts else count(n, "package")
-            parts.append(f"{subject} {'is' if n == 1 else 'are'} {word}")
-    return " and ".join([", ".join(parts[:-1]), parts[-1]] if len(parts) > 1 else parts)
+def _subject(names: list[str]) -> str:
+    """The packages a conflict is about, as the titles have them."""
+    return {1: names[0], 2: "both packages"}.get(len(names), f"{len(names)} packages")
 
 
-def _change_supplier(names: list[str]) -> str:
-    return (
-        f"{names_text(names)} can only be updated from another supplier than the one "
-        f"{'it' if len(names) == 1 else 'they'} came from."
-    )
+def _all_updates(z: ZypperResult) -> str:
+    updated = tally(z.settled, z.replaced)[1]
+    few = {0: "all updates", 1: "this update", 2: "both updates"}
+    return few.get(updated, f"all {updated} updates")
+
+
+def _from_and_to(z: ZypperResult) -> str:
+    """ ", from Packman to openSUSE", or "" where that is not known."""
+    return ", from {} to {}".format(*z.vendor_change) if len(z.vendor_change) == 2 else ""
 
 
 # What somebody would miss at once, by the package it cannot do without.
@@ -139,61 +172,70 @@ def _behind(z: ZypperResult) -> list[str]:
 
 
 def _about_suppliers(z: ZypperResult) -> str:
-    """Why packages from Packman and the like clash, and what helps, or ""."""
+    """Why packages from Packman and the like conflict, and what helps, or ""."""
     if not z.suppliers or not (z.still_wanted or z.supplier_changes):
         return ""
     names, on = names_text(list(z.suppliers)), _behind(z)
     if len(on) > 1:
         return (
-            f"Some of these packages come from {names}. Each has codecs and a VLC of "
-            "its own, and they often clash, so it is better to use only one of these "
-            "software sources."
+            f"Some of these packages come from {names}. Each has its own codecs and "
+            "its own VLC, and they often conflict, so it is better to use only one of "
+            "these software sources."
         )
     if on:
         return (
             f"Some of these packages come from {on[0]}, which is often a few days "
-            "behind openSUSE. A clash like this usually goes away once it has caught up."
+            "behind openSUSE. A conflict like this usually resolves itself once "
+            f"{on[0]} has caught up."
         )
     return (
         f"Some of these packages come from {names}, but that software source is not "
         "switched on, so they get no updates. If you still want them, switch it on "
-        "again. If not, install everything."
+        "again. If not, install all updates."
     )
 
 
 def _why(z: ZypperResult) -> str:
     going, wanted = z.would_remove, z.still_wanted
     unused = [name for name in going if name not in wanted]
+    updates = _all_updates(z)
     parts = []
     if wanted:
-        parts.append(
-            f"Installing all of these updates would remove {names_text(wanted)}. "
-            f"{_why_it_matters(wanted)}"
-        )
+        them = names_text(wanted)
+        if unused and vital(going):
+            them = f"{len(going)} packages, including {them}"
+        parts.append(f"{_requires_removing(z, them, updates)} {_why_it_matters(wanted)}")
         if desktop := _desktop(z):
             parts.append(f"That includes {desktop}.")
         if unused and not vital(going):
             parts.append(
-                f"{names_text(unused)} would go too. No other software uses {_it(unused)}."
+                f"{names_text(unused)} would be removed too. No other installed package "
+                f"needs {_it(unused)}."
             )
     elif going:
+        them = names_text(going)
+        if len(going) > 1:
+            them = f"{count(len(going), 'package')}: {them}"
         parts.append(
-            f"{count(len(going), 'package')} cannot stay if you install all of these "
-            f"updates: {names_text(going)}. "
+            f"{_requires_removing(z, them, updates)} "
             f"{'It' if len(going) == 1 else 'They'} {_why_it_is_here(going)}"
         )
     about = _about_suppliers(z)
     # With Packman the next sentences say why, and the answers name the packages.
     if z.supplier_changes and not (parts and about):
-        parts.append(_change_supplier(z.supplier_changes))
+        changing = "The updates also require" if parts else f"Installing {updates} requires"
+        parts.append(
+            f"{changing} changing the vendor of {names_text(z.supplier_changes)}"
+            f"{_from_and_to(z)}."
+        )
     if not parts:
-        parts.append("Some of these updates clash with software you have.")
+        parts.append("Some of these updates conflict with installed packages.")
     if about:
         parts.append(about)
     elif z.unasked and wanted:
         parts.append(
-            f"No software source has {names_text(wanted)} any more, so this comes back "
-            f"with later updates until you remove {_it(wanted)}."
+            f"No software source has {names_text(wanted)} any more, so this conflict "
+            f"comes back with later updates until you remove {_it(wanted)}."
         )
     if needed := vital(going):
         if all(name in OWN for name in needed):
@@ -204,156 +246,144 @@ def _why(z: ZypperResult) -> str:
     return " ".join(parts)
 
 
-def _commands(z: ZypperResult) -> str:
-    """The sentence about commands that go, or ""."""
-    commands = [c for name in z.would_remove for c in z.commands.get(name, [])]
-    if not commands:
-        return ""
-    one = len(commands) == 1
-    return (
-        f"The command{'' if one else 's'} {names_text(commands)} "
-        f"{'goes' if one else 'go'} with {_it(z.would_remove)}. "
-        f"{'It is' if one else 'They are'} used by typing "
-        f"{'it' if one else 'them'} in a terminal or a script."
-    )
+def _commands(z: ZypperResult) -> list[str]:
+    """The commands in the packages that would be removed."""
+    return [c for name in z.would_remove for c in z.commands.get(name, [])]
 
 
 def _everything(z: ZypperResult, snapshots_ok: bool, suggested: bool) -> Option:
-    going, wanted = z.would_remove, z.still_wanted
-    n = len(going)
-    if not going:
-        title = (
-            "Switch supplier and install everything"
-            if z.supplier_changes
-            else "Install everything"
-        )
-        info_title = "If you install everything"
-    elif not wanted:
-        title = f"Remove {_it(going)} and install everything"
-        info_title = f"If you remove {_it(going)}"
+    going, wanted, changing = z.would_remove, z.still_wanted, z.supplier_changes
+    if going:
+        short = f"Remove {_subject(going)}"
+        info_title = f"If you remove {_subject(going)}"
     else:
-        what = going[0] if n == 1 else "both" if n == 2 else f"all {n}"
-        title, info_title = f"Remove {what} and install everything", f"If you remove {what}"
+        short = "Change vendor" if changing else "Install all updates"
+        info_title = "If you install all updates"
+    title = f"{short} and install all updates" if going or changing else short
 
-    text = outcome_text(z.settled, z.settled_download, z.replaced)
-    if going and z.supplier_changes:
-        # The title names only what is removed.
-        switching = len(z.supplier_changes)
+    text = _changes_text(z.settled, z.replaced, every=True)
+    if changing:
         text += (
-            f" {switching} of these updates {'comes' if switching == 1 else 'come'} "
-            "from another supplier."
+            f" {count(len(changing), 'package')} "
+            f"{'changes' if len(changing) == 1 else 'change'} vendor{_from_and_to(z)}."
         )
-    desktop = _desktop(z)
+    desktop, commands = _desktop(z), _commands(z)
     if desktop:
         text += f" This removes {desktop}."
-    command = _commands(z)
-    named = [c for name in going for c in z.commands.get(name, [])]
-    if named and not wanted:
+    if commands and not wanted:
         # On the card itself: it is the one thing somebody might miss.
         text += (
-            f" The command{'' if len(named) == 1 else 's'} {names_text(named)} "
-            f"{'goes' if len(named) == 1 else 'go'} too."
+            f" This also removes the command{'' if len(commands) == 1 else 's'} "
+            f"{names_text(commands)}."
         )
+    text += _download_text(z.settled_download)
+
     info = []
+    unused = [name for name in going if name not in wanted]
     if wanted:
         info.append(
             f"{names_text(wanted)} {'is' if len(wanted) == 1 else 'are'} removed, and "
             f"you can no longer use {_it(wanted)}."
             + (f" That includes {desktop}." if desktop else "")
         )
-        unused = [name for name in going if name not in wanted]
-        if unused:
-            info.append(
-                f"{names_text(unused)} {'goes' if len(unused) == 1 else 'go'} too. No "
-                f"other software uses {_it(unused)}."
-            )
-    elif going:
+    if unused:
         info.append(
-            f"{names_text(going)} {'is' if n == 1 else 'are'} removed. No other "
-            f"software on this computer uses {_it(going)}."
+            f"{names_text(unused)} {'is' if len(unused) == 1 else 'are'} removed"
+            f"{' too' if wanted else ''}. No other installed package needs {_it(unused)}."
         )
-    if command:
-        info.append(command)
-    if z.supplier_changes:
-        names = z.supplier_changes
+    if commands:
+        one = len(commands) == 1
         info.append(
-            f"{names_text(names)} {'comes' if len(names) == 1 else 'come'} from "
-            "another supplier from now on. A program can lose features that way, "
-            "such as support for some kinds of video."
+            f"The command{'' if one else 's'} {names_text(commands)} "
+            f"{'is' if one else 'are'} removed with {_it(going)}. "
+            f"{'It is' if one else 'They are'} used by typing "
+            f"{'it' if one else 'them'} in a terminal or a script."
+        )
+    if changing:
+        info.append(
+            f"{names_text(changing)} {'changes' if len(changing) == 1 else 'change'} "
+            f"vendor{_from_and_to(z)}. The vendor is whoever built the package. A "
+            "program can lose features that way, such as support for some video formats."
         )
     _gone, updated, added = tally(z.settled, z.replaced)
-    rest = updated + added
-    if rest:
-        updates = {1: "The update is", 2: "Both updates are"}.get(
-            rest, f"All {rest} updates are"
+    if updated or added:
+        info.append(
+            f"{_installed(updated, added, every=True)}, and you are not asked about this "
+            "conflict again."
         )
-        info.append(f"{updates} installed, and you are not asked about this again.")
     if _about_suppliers(z):
         on = _behind(z)
         info.append(
             f"Choose this if you no longer want packages from "
             f"{names_text(on or list(z.suppliers))}"
             + (
-                ", or if the same clash has come back for weeks."
+                ", or if the same conflict has come back for weeks."
                 if on
-                else ". If you do, switch that software source on again instead. Nothing "
-                "has to change then."
+                else ". If you do want them, switch that software source on again "
+                "instead. That may resolve the conflict."
             )
         )
-    elif wanted or z.supplier_changes:
+    elif wanted or changing:
         info.append(
             "If you recently switched off a software source, switch it back on "
-            "instead. Nothing has to change then."
+            "instead. That may resolve the conflict."
         )
     info.append(
         "A snapshot is taken first. To undo the update, open Snapshots in the menu "
-        "and go back to it."
+        "and roll back to it."
         if snapshots_ok
         else "No snapshot is taken first, so the update cannot be undone that way."
     )
-    return Option(Pick.EVERYTHING, title, text, suggested, info_title, tuple(info))
+    return Option(
+        Pick.EVERYTHING, title, short, text, suggested, info_title, tuple(info)
+    )
 
 
 def _keep(z: ZypperResult, suggested: bool) -> Option:
-    stake, held, kept = z.at_stake, z.held, z.kept or []
-    wanted = z.still_wanted
-    what = names_text(wanted, 2) if wanted else _it(stake)
-    title = f"Keep {what} and install the rest"
-    if not kept:
-        title = f"Keep {what} and wait"
-    text = outcome_text(kept, z.kept_download, z.replaced)
-    if held:
-        n, one = len(held), len(held) == 1
-        if kept:
-            others = "1 other stays" if one else f"{n} others stay"
-        else:
-            others = f"{count(n, 'package')} {'stays' if one else 'stay'}"
-        first, _, download = text.partition(". ")
-        text = f"{first.rstrip('.')}. {others} at the version you have."
-        if download:
-            text += f" {download}"
-    stays = "stays, and works as it does" if len(stake) == 1 else "stay, and work as they do"
-    info = [f"{names_text(stake)} {stays} now."]
+    kept = z.kept or []
+    # The titles of both cards name the same packages. Those that would only
+    # change vendor are held as well, and are among the others.
+    named = z.would_remove or z.at_stake
+    what, one = _subject(named), len(named) == 1
+    short = f"Hold {what}"
+    title = f"{short} and {'install the other updates' if kept else 'wait'}"
+
+    others = len(z.at_stake) + len(z.held) - len(named)
+    if len(named) > 2:
+        staying = f"{len(named) + others} packages stay"
+    else:
+        first = what if one else "Both packages"
+        more = f" and {count(others, 'other')}" if others else ""
+        staying = f"{first}{more} {'stays' if one and not others else 'stay'}"
+    text = (
+        f"{_changes_text(kept, z.replaced, z.holds_nothing_back)} {staying} at the "
+        f"currently installed version for now.{_download_text(z.kept_download)}"
+    )
+
+    works = "stays installed and works as it does" if one else "stay installed and work as they do"
+    info = [f"{names_text(named)} {works} now."]
     if kept:
         _gone, updated, added = tally(kept, z.replaced)
         info.append(
-            f"{_counted(0, updated, added)}. None of the updates needs anything removed."
+            f"{_installed(updated, added, z.holds_nothing_back)}, and nothing has to be "
+            "removed."
         )
-    if held:
-        one = len(held) == 1
+    if others:
         info.append(
-            f"{count(len(held), 'package')} that {'goes' if one else 'go'} with "
-            f"{_it(stake)} {'stays' if one else 'stay'} at the version you have, so "
-            f"{'it gets' if one else 'they get'} no fixes for now."
+            f"{count(others, 'other package')} also "
+            f"{'stays' if others == 1 else 'stay'} at the currently installed version, "
+            f"so {'it gets' if others == 1 else 'they get'} no fixes for now."
         )
     on = _behind(z)
     if len(on) == 1 and _about_suppliers(z):
-        info.append(f"When {on[0]} has caught up, everything is updated as usual.")
+        info.append(f"Once {on[0]} has caught up, all packages are updated as usual.")
     info.append(
-        "You are not asked about this again for a week. Updates that do not clash are "
-        "still offered."
+        f"The app holds {what} for a week, and then asks again if the conflict is "
+        "still there. Updates that do not conflict are still offered."
     )
-    return Option(Pick.KEEP, title, text, suggested, f"If you keep {what}", tuple(info))
+    return Option(
+        Pick.KEEP, title, short, text, suggested, f"If you hold {what}", tuple(info)
+    )
 
 
 def suggestion(z: ZypperResult) -> Pick | None:
@@ -365,7 +395,7 @@ def suggestion(z: ZypperResult) -> Pick | None:
 
 WAITING_IS_BETTER = (
     "It is usually better to wait, so choose when to be reminded: a later update may "
-    "not need this."
+    "not have this conflict."
 )
 
 
@@ -433,9 +463,17 @@ def helper_options(z: ZypperResult, pick: Pick | None) -> list[str]:
 
 
 def keeping_text(z: ZypperResult, until: str) -> str:
-    held = len(z.held)
-    waiting = f" {count(held, 'update')} {'waits' if held == 1 else 'wait'} for that." if held else ""
-    return f"You are keeping {names_text(z.keeping)} until {until}.{waiting}"
+    one, held = len(z.keeping) == 1, len(z.held)
+    others = ""
+    if held:
+        others = (
+            f" {count(held, 'other update')} {'is' if held == 1 else 'are'} held back "
+            f"with {_it(z.keeping)}."
+        )
+    return (
+        f"{names_text(z.keeping)} {'is' if one else 'are'} held at the currently "
+        f"installed version until {until}.{others}"
+    )
 
 
 CHOOSE_AGAIN = "Choose again"
@@ -500,15 +538,15 @@ def during(question: Question, times: int = 1) -> Card | None:
             "if the fingerprint below is the one on the source's own website. "
             "Without it, the update leaves that source out for now.",
             (
-                Answer("Do not trust it", first, suggested=True),
-                Answer("Trust this key", by_number(question.answers)),
+                Answer("Reject the key", first, suggested=True),
+                Answer("Always trust this key", by_number(question.answers)),
             ),
         )
     if kind is Kind.UNVERIFIED:
         return Card(
             "A software source could not be verified",
-            "What it sent has no valid signature, so nobody can say who made it. "
-            "The update can go on without that source for now.",
+            "The data from it has no valid signature, so its origin cannot be "
+            "confirmed. The update can continue without that source for now.",
             (
                 Answer("Leave it out", second, suggested=True),
                 Answer("Use it anyway", first),
@@ -516,14 +554,14 @@ def during(question: Question, times: int = 1) -> Card | None:
         )
     if kind is Kind.LICENCE:
         return Card(
-            "An update has a licence to agree to",
+            "An update has a licence agreement",
             f"The licence is below. If you do not agree, the update stops. {_NOTHING_YET}",
             (Answer("I agree", first), Answer("I do not agree", second, stops=True)),
         )
     if kind is Kind.DOWNLOAD:
         again = times <= 2
         return Card(
-            "A download did not work",
+            "A package could not be downloaded",
             f"{_NOTHING_YET} "
             + (
                 "This is often temporary, so try again first."
@@ -539,20 +577,20 @@ def during(question: Question, times: int = 1) -> Card | None:
     if kind is Kind.DAMAGED:
         return Card(
             "A downloaded file is damaged",
-            f"{_NOTHING_YET} The file is not what the software source says it should "
-            "be. Throw it away. You can then try the download again.",
-            (Answer("Throw it away", "", suggested=True),),
+            f"{_NOTHING_YET} The file does not match the checksum from the software "
+            "source. Discard it. You can then try the download again.",
+            (Answer("Discard the file", "", suggested=True),),
         )
     if kind is Kind.SAME_FILE:
         return Card(
             "Two packages contain the same file",
-            f"{_NOTHING_YET} Going on would overwrite a file of one program with that "
-            "of another, and the first may stop working. This is a mistake in the "
-            "packages that a later update can put right, so stop here and update "
+            f"{_NOTHING_YET} Continuing would overwrite a file of one package with that "
+            "of another, and the first may stop working. This is a fault in the "
+            "packages that a later update can correct, so stop here and update "
             f"again in a few days.{_in_the_way(question.words)}",
             (
                 Answer(_STOP, second, suggested=True, stops=True),
-                Answer("Overwrite and go on", first),
+                Answer("Overwrite and continue", first),
             ),
         )
     if kind is Kind.INSTALL:
@@ -562,10 +600,10 @@ def during(question: Question, times: int = 1) -> Card | None:
             (
                 "Try again first. "
                 if again
-                else "It did not work again. Skip this package: it stays at the "
-                "version you have, and the rest is installed. "
+                else "It failed again. Skip this package: it is not updated for now, "
+                "and the other updates are installed. "
             )
-            + "Stopping now would leave old and new packages side by side.",
+            + "Stopping now would leave the system only partly updated.",
             (
                 Answer("Try again", second, suggested=again),
                 Answer("Skip this package", third, suggested=not again),
@@ -575,10 +613,10 @@ def during(question: Question, times: int = 1) -> Card | None:
     if kind is Kind.CLASH:
         return Card(
             "The updates have changed",
-            f"{_NOTHING_YET} There is a clash that was not there when the list was "
-            "made. Stop here, and the app looks for updates again and shows you the "
+            f"{_NOTHING_YET} There is a conflict that was not there when the list was "
+            "made. Stop here, and the app checks for updates again and shows you the "
             "choice.",
-            (Answer("Stop and look again", "", suggested=True, stops=True),),
+            (Answer("Stop and check again", "", suggested=True, stops=True),),
             show_words=False,
         )
     if kind is Kind.FLATPAK:
@@ -591,7 +629,7 @@ def during(question: Question, times: int = 1) -> Card | None:
     if kind is Kind.FIRMWARE:
         return Card(
             "The firmware update has a question",
-            "Its own words are below. There is no snapshot to go back to, so read "
+            "Its own words are below. There is no snapshot to roll back to, so read "
             "them first. If they mention disk encryption, have your recovery key at "
             "hand. If you answer no, the update is offered again later.",
             (Answer("Yes", "y"), Answer("No", "n")),

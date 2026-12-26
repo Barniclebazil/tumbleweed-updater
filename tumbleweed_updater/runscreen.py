@@ -40,7 +40,7 @@ class Work:
     packages: list[Package] = field(default_factory=list)
     replaced: list[str] = field(default_factory=list)
     download: int = 0
-    # Whether the user keeps something, and which updates stay behind for it.
+    # Whether the user holds something, and every package that stays for it.
     keeping: bool = False
     held: list[Package] = field(default_factory=list)
     flatpaks: list[FlatpakRef] = field(default_factory=list)
@@ -64,18 +64,17 @@ def work(
 ) -> Work:
     """The update as it stands, with *option* chosen if there is a clash."""
     common = {"flatpaks": flatpaks, "firmware": firmware, "system": system}
-    # A clash that is being kept as it is holds packages back, also from an
-    # update of only the apps.
+    # Packages on hold stay on hold, also in an update of only the apps.
     keeping = bool(z.keeping)
     if not system:
-        return Work(keeping=keeping, held=z.held if keeping else [], **common)
+        return Work(keeping=keeping, held=z.all_held if keeping else [], **common)
     if option is None:
         return Work(
             z.packages,
             z.replaced,
             z.download_size,
             keeping,
-            z.held if keeping else [],
+            z.all_held if keeping else [],
             confirm=confirm,
             **common,
         )
@@ -85,8 +84,8 @@ def work(
         z.replaced,
         z.kept_download if keep else z.settled_download,
         keep,
-        z.held if keep else [],
-        choice=option.title.partition(" and ")[0],
+        z.all_held if keep else [],
+        choice=option.short,
         pick=option.pick,
         confirm=confirm,
         **common,
@@ -135,7 +134,7 @@ def steps(
     if w.choice or mode is Mode.CHOICE:
         lines.append((None, "Your choice", "" if mode is Mode.CHOICE else w.choice))
     if w.system:
-        lines.append((Stage.READY, "Get ready", ""))
+        lines.append((Stage.READY, "Prepare", ""))
         if w.confirm:
             lines.append((Stage.CONFIRM, "Confirm", ""))
         if any(p.action is not Action.REMOVE for p in w.packages):
@@ -143,7 +142,7 @@ def steps(
             lines.append((Stage.DOWNLOAD, "Download", size))
         if w.packages:
             lines.append((Stage.INSTALL, "Install", _install_note(w)))
-            lines.append((Stage.FINISH, "Finish off", ""))
+            lines.append((Stage.FINISH, "Finish", ""))
     if w.flatpaks:
         lines.append((Stage.FLATPAK, "Flatpak apps", count(len(w.flatpaks), "app")))
     if w.firmware:
@@ -256,7 +255,7 @@ def groups(w: Work, *, done: bool = False) -> list[Group]:
     if w.held:
         out.append(
             Group(
-                f"Staying at the version you have ({len(w.held)})",
+                f"Held at the currently installed version ({len(w.held)})",
                 [_package_row(p, None) for p in w.held],
             )
         )
@@ -295,7 +294,7 @@ def row_state(
             return State.SKIPPED, "Left out" if state is State.SKIPPED else word
         return state, _STATES[state][row.going]
     if not row.step:
-        return None, "Kept"
+        return None, "Held"
     if row.step in succeeded:
         said = replies.get(row.step, set())
         if said == {"n"}:
@@ -324,11 +323,11 @@ class Now:
 
 
 TITLES = {
-    Stage.READY: "Getting ready",
+    Stage.READY: "Preparing",
     Stage.CONFIRM: "Ready to install",
     Stage.DOWNLOAD: "Downloading",
     Stage.INSTALL: "Installing",
-    Stage.FINISH: "Finishing off",
+    Stage.FINISH: "Finishing",
     Stage.FLATPAK: "Updating Flatpak apps",
     Stage.FIRMWARE: "Updating firmware",
 }
@@ -379,7 +378,7 @@ def now(
         share = max(done - 1, 0) / total if total else None
         return Now(title, share, what, f"{done} of {total}" if total else "")
     if stage is Stage.FINISH:
-        return Now(title, None, "Running set-up scripts and clearing up")
+        return Now(title, None, "Running the packages' set-up scripts and cleaning up")
     if stage is Stage.FLATPAK:
         return Now(title, flatpak, names_text([r.ref_id for r in flatpaks or []] or [""], 2))
     if stage is Stage.FIRMWARE:
@@ -428,7 +427,7 @@ def running_headline(
     if confirming:
         return TITLES[Stage.CONFIRM], "Nothing is installed until you press Install"
     if asking:
-        return "The update needs an answer", "It goes on when you have chosen"
+        return "The update needs an answer", "It continues when you have answered"
     ago = f"{minutes} min ago" if minutes else "less than a minute ago"
     return "Updating your computer", f"Started {ago}"
 
@@ -451,10 +450,11 @@ def finished_headline(
     if skipped:
         stay = "stays" if len(skipped) == 1 else "stay"
         return headline, (
-            f"Everything except {names_text(skipped)}, which {stay} at the version you have."
+            f"All updates were installed except {names_text(skipped)}, which {stay} at "
+            "the currently installed version."
         )
     if not partly:
-        return headline, f"Everything was installed in {seconds_text(seconds)}."
+        return headline, f"All updates were installed in {seconds_text(seconds)}."
     if declined:
         return headline, "The list shows what was left out."
     parts = []
@@ -473,7 +473,9 @@ def finished_headline(
     said = said[0].upper() + said[1:]
     if w.held:
         stay = "stays" if len(w.held) == 1 else "stay"
-        said += f" {len(w.held)} {stay} at the version you have."
+        said += (
+            f" {count(len(w.held), 'package')} {stay} at the currently installed version."
+        )
     return headline, said
 
 
@@ -481,7 +483,8 @@ def finished_notes(*, script_failed: bool, notes: bool) -> str:
     said = []
     if script_failed:
         said.append(
-            "Everything is installed, but the set-up of one package reported an error. "
+            "The updates are installed, but the set-up script of one package reported "
+            "an error. "
             "The terminal shows which one."
         )
     if notes:

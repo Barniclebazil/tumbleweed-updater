@@ -254,6 +254,59 @@ def test_another_supplier_is_a_question_unless_settings_allow_it(zypper):
     assert not z.needs_decision and z.count == 2
 
 
+# zypper 1.14.101 with --details, 26/12/2026, shortened.
+_DETAILS = """The following package is going to be upgraded:
+nano
+  8.0-1.1 -> 8.1-1.1
+  x86_64
+  oss
+  openSUSE
+
+The following {n} going to change vendor: [--force-resolution]
+libvlc5
+  3.0.20-pm.10 -> 3.0.21-1.1
+  x86_64
+  oss
+  http://packman.links2linux.de -> openSUSE
+{more}
+1 package to upgrade, 1  to change vendor.
+"""
+
+
+@pytest.mark.parametrize(
+    "more, names, expected",
+    [
+        ("", ["libvlc5"], ["Packman", "openSUSE"]),
+        # A vendor that is only an address is not shown, and neither are two pairs.
+        ("vlc\n  3-1 -> 4-1\n  oss\n  openSUSE -> obs://build.example.org/x\n", ["vlc"], []),
+        ("vlc\n  3-1 -> 4-1\n  oss\n  openSUSE -> VideoLAN\n", ["libvlc5", "vlc"], []),
+        ("vlc\n  3-1 -> 4-1\n  oss\n  openSUSE -> VideoLAN\n", ["vlc"], ["openSUSE", "VideoLAN"]),
+        ("", ["nano"], []),
+    ],
+)
+def test_the_vendors_are_read_from_the_detailed_summary(zypper, more, names, expected):
+    zypper.dup = lambda argv, pinned: _DETAILS.format(n="packages are", more=more)
+    assert clash._from_and_to(names, [sources.SETTLE]) == expected
+    assert zypper.calls[-1][-2:] == ["--details", sources.SETTLE]
+
+
+def test_the_check_records_the_vendors_of_a_change(zypper):
+    def dup(argv, pinned):
+        if "--xmlout" not in argv:
+            return _DETAILS.format(n="package is", more="")
+        if "libvlc5" in pinned:
+            return _summary(to_upgrade=["free"])
+        if sources.SETTLE in argv:
+            return _summary(to_upgrade=["libvlc5", "free"], to_change_vendor=["libvlc5"])
+        return QUESTION.format("")
+
+    zypper.dup = dup
+    z = check_zypper()
+    clash.explain(z)
+    assert z.vendor_change == ["Packman", "openSUSE"]
+    assert [p.name for p in z.all_held] == ["libvlc5"]
+
+
 def test_the_pins_are_temporary_and_the_users_own_still_count(zypper, tmp_path):
     (tmp_path / "locks").write_text("type: package\nsolvable_name: mine\n")
     with clash.pins(["prog", "lib"]) as env:

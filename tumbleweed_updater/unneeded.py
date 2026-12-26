@@ -440,11 +440,11 @@ def find() -> Found:
 
 # Sentences for the window; privileged.is_plain() knows them.
 LIST_CHANGED = (
-    "The software on this computer has changed since the list was made, so "
-    "nothing was removed. Look at the new list and choose again."
+    "The installed packages have changed since the list was made, so nothing "
+    "was removed. Look at the new list and choose again."
 )
 WOULD_TAKE_MORE = (
-    "Removing these would change other software as well, so nothing was removed."
+    "Removing these would change other packages as well, so nothing was removed."
 )
 FAILURES = frozenset({LIST_CHANGED, WOULD_TAKE_MORE})
 

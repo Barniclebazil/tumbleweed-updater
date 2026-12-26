@@ -550,7 +550,7 @@ class MainWindow(QMainWindow):
         """Check again if the list was worked out with other options than ours.
 
         The scheduled check runs as root with no session, so it cannot read
-        "Allow packages to switch supplier" or the options typed in Settings,
+        "Allow packages to change vendor" or the options typed in Settings,
         and either can change what an update would install. Once per list: an
         answer that still differs (an older helper, say) is left alone.
         """
@@ -1361,7 +1361,7 @@ class MainWindow(QMainWindow):
             # work that out. Not counted, since it depends on the answer. The
             # group is there either way: an empty list reads as nothing to do.
             group = self._add_group(
-                "System packages (waiting for your choice)", self._chk_system
+                "System packages (waiting for your decision)", self._chk_system
             )
             updatelist.add_package_rows(group, z.settled)
         if fp_count:
@@ -1575,7 +1575,7 @@ class MainWindow(QMainWindow):
         # source by itself.
         waits = self._keep_and_wait(option)
         alone = waits and not (self._screen.work.flatpaks or self._screen.work.firmware)
-        self._btn_update.setText("Keep" if alone else wording.UPDATE_BUTTON)
+        self._btn_update.setText("Hold" if alone else wording.UPDATE_BUTTON)
 
     def _set_busy(self, busy: bool, text: str) -> None:
         self._btn_check.setEnabled(not busy)

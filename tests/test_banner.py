@@ -88,8 +88,8 @@ def test_a_choice_on_the_screen_is_not_repeated_in_the_banner():
 
 
 def test_the_banner_leads_to_the_choice_when_the_list_is_on_show():
-    banner = decide(Facts(zypper=_CLASH, why_choose="steam cannot stay."))
-    assert banner.text == f"steam cannot stay. {wording.UPDATE_TO_CHOOSE}"
+    banner = decide(Facts(zypper=_CLASH, why_choose="steam conflicts."))
+    assert banner.text == f"steam conflicts. {wording.UPDATE_TO_CHOOSE}"
     assert (banner.action, banner.put_off) == (Do.UPDATE, DEFER_QUESTION)
     assert not banner.problem
 
@@ -97,5 +97,5 @@ def test_the_banner_leads_to_the_choice_when_the_list_is_on_show():
 def test_what_is_being_kept_can_be_chosen_again():
     z = ZypperResult(packages=_LIST, keeping=["steam"])
     banner = decide(Facts(zypper=z, total=1, keeping_until=date(2027, 1, 2)))
-    assert "keeping steam until 02/01/2027" in banner.text
+    assert "steam is held at the currently installed version until 02/01/2027." in banner.text
     assert banner.action is Do.CHOOSE and not banner.problem

@@ -5,7 +5,7 @@ Read this before changing `clash.py`, `choices.py`, `questions.py`, or the `--wi
 can ask, how the window recognises each question, what it recommends and on what basis. The
 screen that shows it all is in [window.md](window.md), section 3.
 
-The user decided on 26 December 2026 that a clash is answered in the window, that the
+The user decided on 26 December 2026 that a conflict is answered in the window, that the
 app says what it recommends, and that the terminal stays available at any time.
 
 ## 1 Rules for a recommendation
@@ -22,13 +22,32 @@ The answers are compared in this order, and the first rule that separates them d
 
 An answer that takes away what the computer needs to start or to be updated, or what this
 app needs to run, is not offered at all (`clash.ESSENTIAL`, `clash.OWN`). `run-update`
-refuses it as well. Only keeping or waiting is left then.
+refuses it as well. Only holding it or waiting is left then.
 
 The recommended answer is selected when the screen opens. If nothing is recommended,
 nothing is selected, and Update now stays grey until the user selects an answer. Nothing
 is installed or removed until the user presses the button. Where no rule separates the
 answers, or the decision belongs to the user, as with a licence, nothing is marked
 "Suggested".
+
+### 1.1 Terms
+
+The user chose these terms on 26 December 2026 so that the window is technically correct.
+Most are zypper's own. They are used in every window, in the terminal's introduction and
+in this note:
+
+| Term | Meaning | Not used |
+|---|---|---|
+| conflict | Packages that cannot be installed together | clash |
+| hold | Leave a package at the currently installed version for now. The app does it with a temporary lock, for a week. zypper says "keep obsolete" and "locked", but a lock of zypper's own lasts until it is removed | keep, stay behind |
+| currently installed version | – | the version you have |
+| remove | – | go, cannot stay |
+| all updates, the other updates | Everything the check found, and the updates that can be installed while packages are on hold | everything, the rest |
+| vendor | Whoever built a package. Explained where it first matters | supplier |
+| dependency | A package installed because another one needs it | added to go with other software |
+
+The code still says `clash`, `keep`, `supplier_changes` and `--keep`, since these names are
+in the status file and in the helper's options.
 
 ## 2 Choices found by the check
 
@@ -37,14 +56,14 @@ full. `clash.explain()` works them out with further dry runs, which change nothi
 
 | Situation | What zypper does | Recommended | Rule |
 |---|---|---|---|
-| Installing everything removes packages that nothing uses | Asks | Remove them | 5 |
-| Installing everything removes a package that is in use | Asks | Keep it, install the rest | 1 |
-| The same, but no active software source has the package | Removes it without asking | Keep it, install the rest | 1 |
-| A package can only be updated from another supplier | Asks | Keep it, install the rest | 2 |
-| A source offers a new version whose library it does not have yet | Asks | Keep it, install the rest | 1 |
-| A software source was switched off | Asks about each of its packages | Keep them. The card says to switch the source back on instead | 1 |
-| Packman or VideoLAN is behind openSUSE | Asks. With "Allow packages to switch supplier" on, replaces their packages without asking | Keep them, install the rest (section 2.6) | 1, 2 |
-| Installing everything removes something from `clash.ESSENTIAL` or `clash.OWN` | Asks | Keep it, install the rest. Removing is not offered | 1 |
+| Installing all updates removes packages that nothing uses | Asks | Remove them | 5 |
+| Installing all updates removes a package that is in use | Asks | Hold it, install the other updates | 1 |
+| The same, but no active software source has the package | Removes it without asking | Hold it, install the other updates | 1 |
+| A package can only be updated from another vendor | Asks | Hold it, install the other updates | 2 |
+| A source offers a new version whose library it does not have yet | Asks | Hold it, install the other updates | 1 |
+| A software source was switched off | Asks about each of its packages | Hold them. The card says to switch the source back on instead | 1 |
+| Packman or VideoLAN is behind openSUSE | Asks. With "Allow packages to change vendor" on, replaces their packages without asking | Hold them, install the other updates (section 2.6) | 1, 2 |
+| Installing all updates removes something from `clash.ESSENTIAL` or `clash.OWN` | Asks | Hold it, install the other updates. Removing is not offered | 1 |
 | A software source is unreachable | Asks about each of its packages | No choice is shown. The banner says to wait ([checking.md](checking.md), section 9) | 1 |
 | A package is replaced by one with another name | Removes the old one without asking | No choice is needed | – |
 | A package goes back to an older version | Does it without asking | No choice is needed. It is in the list | – |
@@ -57,7 +76,7 @@ includes a system service also counts, because a service runs without anybody op
 A command does not count as use, but the window names it. The Clean up window lists such a
 package under "You may be using these" and recommends nothing, because removing it there
 gains only disk space. Here the package holds other updates back, so removing it is
-recommended, and the card for that answer names the command that goes.
+recommended, and the card for that answer names the command.
 
 ### 2.1 Removals zypper does not ask about
 
@@ -72,7 +91,7 @@ because the terminal would not ask. The text says that no software source has th
 any more, so the question returns with later updates until the package is removed.
 
 The same applies to packages that would lose their extra codecs because Settings lets
-packages switch supplier (section 2.6).
+packages change vendor (section 2.6).
 
 A package that is replaced is left out. `zypper search --details --obsoletes --match-exact
 "NAME = VERSION"` names what replaces it, and that package is among those going in. The
@@ -80,19 +99,19 @@ version is part of the question on purpose. By name alone, zypper lists xorg-x11
 every version of xorg-x11-driver-video, although it replaces only versions below 7.6_1
 (measured, zypper 1.14.103). One search takes 0.4s.
 
-### 2.2 Working out "keep"
+### 2.2 Working out "hold"
 
 `clash.keep()` pins packages, which is what zypper calls a lock, in a temporary file:
 
-1. The first pins are the packages that would be removed or change supplier.
-2. A dry run follows. If zypper reports a clash, the names in the first solution that
+1. The first pins are the packages that would be removed or change vendor.
+2. A dry run follows. If zypper reports a conflict, the names in the first solution that
    consists only of "keep obsolete …" lines are pinned as well, and the dry run is
    repeated.
 3. After two rounds, or where no solution only keeps, every installed package that zypper
    names in its list of problems is pinned too. zypper asks about the first problem only,
    but its XML output lists them all as messages.
 4. The attempt ends after 20 rounds.
-5. The result counts only if nothing is removed and nothing changes supplier.
+5. The result counts only if nothing is removed and nothing changes vendor.
 
 Step 3 is for programs that need the previous version of Qt. The packages that use Qt are
 then held back one or two per round. With the lists of 26 December 2026 and Qt altered to a
@@ -100,7 +119,12 @@ newer version, the attempt had not ended after 20 rounds (9.9s), and the window 
 only the removal. Without step 3 it took 58 rounds (29.8s), with it 12 (6.7s). In both
 cases 15 packages were updated and 102 stayed.
 
-If no such result is found, the window offers no "keep" card and recommends waiting.
+Sometimes every update can be installed with the package on hold. That is so when the
+installed version is newer than the one its source has now, as with wine-mono in section
+2.6. The text then says that the updates conflict with the package, and does not say that
+installing them requires removing it (`ZypperResult.holds_nothing_back`).
+
+If no such result is found, the window offers no "Hold" card and recommends waiting.
 Measured on 26 December 2026 with `ghc-pandoc` and `ghc-skylighting`: two rounds, 1.3s,
 31 further packages pinned and 7 updated. The 7 passed `rpm -U --test`, and the number of
 unmet requirements on the copy was the same before and after.
@@ -120,11 +144,11 @@ one is never taken for this one's.
 1. `--remove=NAMES`: the packages that `--force-resolution` removes must be exactly
    NAMES, apart from replaced ones. `--remove=` with nothing after it means that nothing is
    removed.
-2. `--switch=NAMES`: with the above, the packages that change supplier must be exactly
-   NAMES, unless the user allows supplier changes in Settings.
+2. `--switch=NAMES`: with the above, the packages that change vendor must be exactly
+   NAMES, unless the user allows vendor changes in Settings.
 3. `--keep=NAMES`: the pins are worked out again. Nothing may be removed, apart from
-   replaced packages, and nothing may change supplier.
-4. None of these: the dry run must not stop at a clash or remove something in use.
+   replaced packages, and nothing may change vendor.
+4. None of these: the dry run must not stop at a conflict or remove something in use.
 
 The helper writes the result to `/run/tumbleweed-updater/plan.json` (`statusfile.Plan`). If
 a condition is not met, the outcome is "changed", the helper ends with exit code 4, and
@@ -140,7 +164,7 @@ program could refresh the package lists in between. The window therefore answers
 "Continue?" only if all of these are true (`UpdateRunner.plan_holds` and `_on_quiet()`):
 
 1. The plan is there, belongs to this update and has no error.
-2. zypper has not asked how to settle a clash.
+2. zypper has not asked how to settle a conflict.
 3. The package lists are the ones the plan was made from. `sources.package_lists()` reads
    the checksum and time of each list from `/var/cache/zypp/solv/*/cookie`. zypper has its
    lock by the time it asks, so the lists cannot change after that.
@@ -148,13 +172,13 @@ program could refresh the package lists in between. The window therefore answers
 If the package lists differ, the window answers "no" and reports that the updates have
 changed. If the plan does not hold, the question is left to the user, in the terminal.
 
-### 2.5 Pause after "keep"
+### 2.5 Pause after "Hold"
 
-The same clash is not raised again for seven days (`choices.PAUSE_DAYS`,
+The same conflict is not raised again for seven days (`choices.PAUSE_DAYS`,
 `SettingsStore.keeping()`). It is the same if the same packages are at stake. Other updates
 are still shown, counted and installed, always with `--keep`. Without the pause, the
-question would come back with every check, since keeping a package does not settle the
-clash. The pause starts when the update has finished, ends early if the clash goes away or
+question would come back with every check, since holding a package does not settle the
+conflict. The pause starts when the update has finished, ends early if the conflict goes away or
 becomes another one, and "Choose again" in the banner ends it at any time. When the seven
 days end while the window is open, the next render shows the choice again.
 
@@ -163,43 +187,47 @@ days end while the window is open, the next render shows the choice again.
 `opi codecs` adds the Packman source and installs its versions of FFmpeg, VLC, the
 GStreamer plug-ins and Mesa. The VLC project has a source of its own (VideoLAN). Both
 rebuild their packages after openSUSE has changed a library, so for some days the two do
-not fit together. Most of the clashes in the table below are of this kind, and the advice in
-those threads is to keep what is installed and wait.
+not fit together. Most of the conflicts in the table below are of this kind, and the advice in
+those threads is to keep what is installed and wait. The app calls that "hold".
 
-1. `clash.EXTRA_SUPPLIERS` names the two suppliers. A package belongs to one if its vendor
-   contains the word. The clash is about that supplier if a package at stake, or an
+1. `clash.EXTRA_SUPPLIERS` names the two vendors. A package belongs to one if its vendor
+   contains the word. The conflict is about that vendor if a package at stake, or an
    installed package named in zypper's description of the problems, belongs to it.
-2. `ZypperResult.suppliers` also records whether a source of that supplier is switched on.
-   If so, the text says that such a clash usually goes away. If not, it says to switch the
-   source on again, or to install everything if the packages are no longer wanted.
+2. `ZypperResult.suppliers` also records whether a source of that vendor is switched on.
+   If so, the text says that such a conflict usually goes away. If not, it says to switch the
+   source on again, or to install all updates if the packages are no longer wanted.
 3. If both sources are switched on, the text recommends using only one of them.
+   `ZypperResult.vendor_change` has the vendor before and after, for "from Packman to
+   openSUSE". Only zypper's text output with `--details` gives both, as "old -> new" on the
+   last line about each package (measured, 1.14.101). They are shown if every package
+   changes alike and both have a name. Many vendors have only an address.
 4. With `--allow-vendor-change`, zypper replaces Packman's packages with openSUSE's while
    Packman is behind, without a question. Support for some kinds of video is lost that way.
    The check makes a choice of it if Packman's source is switched on. If it is switched off,
    the replacement is what the user wants, and there is no question.
 
-Forum clashes, reproduced in a container on 26 December 2026. "Keep" stands for keeping the
-packages at stake and installing the rest:
+Forum conflicts, reproduced in a container on 26 December 2026. "Hold" stands for holding the
+packages at stake and installing the other updates:
 
-| Clash | Forum thread | Recommended |
+| Conflict | Forum thread | Recommended |
 |---|---|---|
-| VLC 3.0.21 in openSUSE, 3.0.20 in Packman | [175820](https://forums.opensuse.org/t/175820), [175858](https://forums.opensuse.org/t/175858) | Keep |
-| Packman's FFmpeg needs a library that no source has | [195230](https://forums.opensuse.org/t/195230) | Keep |
-| `this-is-only-for-build-envs`, FFmpeg "mini-libs" | [192672](https://forums.opensuse.org/t/192672), [196477](https://forums.opensuse.org/t/196477) | Keep |
-| FFmpeg missing from Packman for a time | [196489](https://forums.opensuse.org/t/196489) | Keep |
-| Mesa from Packman behind openSUSE's | [173549](https://forums.opensuse.org/t/173549), [184233](https://forums.opensuse.org/t/184233) | Keep |
-| VLC from VideoLAN without the matching codecs | [188163](https://forums.opensuse.org/t/188163) | Keep |
-| Packman removed, its packages still installed | [192725](https://forums.opensuse.org/t/192725) | Keep. The text says to install everything if they are no longer wanted |
+| VLC 3.0.21 in openSUSE, 3.0.20 in Packman | [175820](https://forums.opensuse.org/t/175820), [175858](https://forums.opensuse.org/t/175858) | Hold |
+| Packman's FFmpeg needs a library that no source has | [195230](https://forums.opensuse.org/t/195230) | Hold |
+| `this-is-only-for-build-envs`, FFmpeg "mini-libs" | [192672](https://forums.opensuse.org/t/192672), [196477](https://forums.opensuse.org/t/196477) | Hold |
+| FFmpeg missing from Packman for a time | [196489](https://forums.opensuse.org/t/196489) | Hold |
+| Mesa from Packman behind openSUSE's | [173549](https://forums.opensuse.org/t/173549), [184233](https://forums.opensuse.org/t/184233) | Hold |
+| VLC from VideoLAN without the matching codecs | [188163](https://forums.opensuse.org/t/188163) | Hold |
+| Packman removed, its packages still installed | [192725](https://forums.opensuse.org/t/192725) | Hold. The text says to install all updates if they are no longer wanted |
 | Leftover codec package owns a file of an update | [171643](https://forums.opensuse.org/t/171643) | Stop. The card names the package (section 3) |
-| More than 70 problems at once | [193592](https://forums.opensuse.org/t/193592) | Keep |
-| Old input method blocks the Qt update | [188952](https://forums.opensuse.org/t/188952) | Keep. The text says that this returns until the package is removed |
-| cjs and gjs exclude each other | [194690](https://forums.opensuse.org/t/194690) | Keep. The other card says that it removes the GNOME desktop |
-| tlp and tuned exclude each other | [175858](https://forums.opensuse.org/t/175858) | Keep |
-| pipewire-aptx and wine-mono when a server is out of step | [185454](https://forums.opensuse.org/t/185454) | Keep |
-| systemd would be removed | [193437](https://forums.opensuse.org/t/193437) | Keep. Removing is not offered |
+| More than 70 problems at once | [193592](https://forums.opensuse.org/t/193592) | Hold |
+| Old input method blocks the Qt update | [188952](https://forums.opensuse.org/t/188952) | Hold. The text says that this returns until the package is removed |
+| cjs and gjs exclude each other | [194690](https://forums.opensuse.org/t/194690) | Hold. The other card says that it removes the GNOME desktop |
+| tlp and tuned exclude each other | [175858](https://forums.opensuse.org/t/175858) | Hold |
+| pipewire-aptx and wine-mono when a server is out of step | [185454](https://forums.opensuse.org/t/185454) | Hold |
+| systemd would be removed | [193437](https://forums.opensuse.org/t/193437) | Hold. Removing is not offered |
 | A folder is in the way of a file (httrack) | [196489](https://forums.opensuse.org/t/196489) | Retry once, then skip that package |
 
-Not covered, because zypper reports no clash:
+Not covered, because zypper reports no conflict:
 
 1. A download server offers an older snapshot than the one installed, and thousands of
    packages go back a version ([185454](https://forums.opensuse.org/t/185454)). The list
@@ -216,8 +244,8 @@ container with test packages (section 5).
 | Question | When | Enter alone means | Recommended | Rule |
 |---|---|---|---|---|
 | Continue? | Before the download | Yes | The user decides, on the Confirm screen | – |
-| How to settle a clash | Before Continue | Cancel | Stop. The window checks again and shows the choice of section 2 | – |
-| Trust this signing key? | Refresh | Reject | Do not trust it | 4 |
+| How to settle a conflict | Before Continue | Cancel | Stop. The window checks again and shows the choice of section 2 | – |
+| Trust this signing key? | Refresh | Reject | Reject the key | 4 |
 | Agree to this licence? | After Continue | No | None | – |
 | A file could not be downloaded: abort, retry, ignore? | Download | Abort | Retry twice, then stop. Nothing has been installed | 3 |
 | Damaged file: unblock or discard? | Download | Discard | Discard, then retry | 4 |
@@ -252,7 +280,7 @@ separate questions of the same shape:
    counter, or at least an agreed "Continue?".
 2. "v" at "Continue?" shows more and asks again. It does not count as agreement.
 3. Only the question about a signing key has a bare "?" among its answers.
-4. The list of clashing files begins with "File /" in every language, so the question
+4. The list of conflicting files begins with "File /" in every language, so the question
    after it is not taken for a licence.
 5. A failure counts as a failed package only if the words name the package that is being
    installed. A download between two packages can fail with the same shape.
@@ -296,8 +324,8 @@ together there on 26 December 2026:
 
 | Case | Language | Result |
 |---|---|---|
-| New version whose library is missing, keep | English, German | The package stayed, the rest was installed |
-| The same, remove | English | The package was removed, the rest was installed |
+| New version whose library is missing, hold | English, German | The package stayed, the other updates were installed |
+| The same, remove | English | The package was removed, all updates were installed |
 | The same, with an agreement to remove nothing | English | Refused as changed, nothing installed |
 | Removal zypper would not ask about, not agreed to | English | Refused as changed, nothing installed |
 | Package replaced under another name | English | Installed, not counted as a removal |
@@ -316,20 +344,23 @@ computer are mounted for the other languages. A licence is an `<eula>` element o
 package in the source's `primary.xml`. In the user's sources no package had one on
 26 December 2026.
 
-The forum's clashes (section 2.6) were rebuilt twice on 26 December 2026:
+The forum's conflicts (section 2.6) were rebuilt twice on 26 December 2026:
 
-1. As test packages of a few kilobytes, 13 clashes in all. The real `run-update` and zypper
-   then carried out both answers, with "Allow packages to switch supplier" off and on: 52
+1. As test packages of a few kilobytes, 13 conflicts in all. The real `run-update` and zypper
+   then carried out both answers, with "Allow packages to change vendor" off and on: 52
    updates. In 51 exactly the packages on the card changed, and no package had an unmet
    requirement afterwards. In one, zypper crashed before it installed anything. A further
-   clash, in which systemd would go, offered only "Keep", and `run-update` refused the
+   conflict, in which systemd would go, offered only "Hold", and `run-update` refused the
    removal when it was asked for directly.
 2. As altered copies of the real package lists, in a container with Tumbleweed, VLC and what
    `opi codecs` installs (40 packages from Packman). Eight situations, dry runs only.
 
-The crash is a segmentation fault of zypper 1.14.101 with `--force-resolution` in one of the
-clashes, in 6 of 240 dry runs. zypper 1.14.103 did not crash in 560 dry runs of similar
-clashes. `sources.dry_run()` repeats a run that crashed once.
+The crash is a segmentation fault of zypper 1.14.101. It came in 6 of 240 dry runs of one of
+the conflicts with `--force-resolution`. With packages on hold and without that option, it
+came in 3 of 24 updates of another (FFmpeg missing from Packman), each time before anything
+was installed. zypper 1.14.103 did not crash in 920 dry runs, 240 of them of that second
+case. `sources.dry_run()` repeats a run that crashed once. An update that crashes ends with
+"The update did not finish" and can be started again.
 
-The user's own clash was worked out on the computer itself, with dry runs only. Neither
+The user's own conflict was worked out on the computer itself, with dry runs only. Neither
 answer has been carried out there yet.

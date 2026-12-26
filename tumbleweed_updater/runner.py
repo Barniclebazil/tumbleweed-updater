@@ -579,7 +579,7 @@ class UpdateRunner(QObject):
                 message = (
                     f"The updates are installed, except {names_text(self.skipped)}, "
                     f"which {'stays' if len(self.skipped) == 1 else 'stay'} at the "
-                    "version you have."
+                    "currently installed version."
                 )
             else:
                 message = "All updates completed."
@@ -720,12 +720,12 @@ class UpdateRunner(QObject):
             elif self._window:
                 reason = (
                     f"{step.what} was stopped, and the list shows how far it got. "
-                    "To install the rest, press Done and then Update now."
+                    "To install the remaining updates, press Done and then Update now."
                 )
             else:
                 reason = (
                     f"{step.what} was stopped. The terminal shows how far it got. "
-                    "Press Update now when you want to install the rest."
+                    "Press Update now when you want to install the remaining updates."
                 )
         elif (
             step.kind == "zypper"

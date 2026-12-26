@@ -3,7 +3,7 @@
 Read this before changing `unneeded.py`, `cleanupdialog.py` or
 `helper/remove-unneeded`. Menu → Clean up… lists packages that were installed
 automatically for other software and that nothing needs now, and packages that no software source
-has any more. It removes the ones the user ticks. It was added after an update clashed over `ghc-skylighting`, which
+has any more. It removes the ones the user ticks. It was added after an update conflicted over `ghc-skylighting`, which
 was only there for `ghc-pandoc`, which nothing needed.
 
 ## 1 Terms
@@ -158,7 +158,7 @@ done on a copy of the package database, except for item 9.
    package's uninstall script. zypper asked "Abort, retry, ignore?", the terminal hung
    up, and the package stayed. A complete removal of an orphan has not been measured.
 7. A clean-up prevents an update from stopping at a question only if it includes the
-   package that the question is about. The clash of 26 December 2026 was about
+   package that the question is about. The conflict of 26 December 2026 was about
    `ghc-pandoc` and `ghc-skylighting`. The second is a doubtful package, because it
    includes a command. A dry run of `zypper dup` on copies gave:
 

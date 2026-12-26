@@ -206,7 +206,7 @@ def test_the_list_follows_the_answer(desk):
     assert titles() == ["To be removed (1)", "To be updated (2)"]
     w._screen.view.choice.cards[1].radio.click()
     assert w._screen.pick is Pick.KEEP
-    assert titles() == ["To be updated (1)", "Staying at the version you have (1)"]
+    assert titles() == ["To be updated (1)", "Held at the currently installed version (2)"]
     # The same clash, found again by a later check, does not undo it.
     desk.check_found(CLASH)
     assert w._screen.pick is Pick.KEEP
@@ -320,7 +320,7 @@ def test_keep_is_not_asked_about_again_for_a_week(desk):
     desk.check_found(held)
     w._btn_done.click()
     assert desk.headline == wording.REST_UP_TO_DATE
-    assert "1 update waits for that" in w._banner.label.text()
+    assert "1 other update is held back with it." in w._banner.label.text()
     # Choose again is the way back.
     w._banner.button.click()
     assert w._screen.mode is Mode.CHOICE and desk.store.keeping() is None
@@ -346,7 +346,7 @@ def test_another_clash_is_a_new_question(desk):
 def test_keeping_with_nothing_else_to_install_starts_nothing(desk):
     w = desk.open(ZypperResult(needs_decision=True, settled=[GONE, LIB], kept=[]))
     w._screen.view.choice.cards[1].radio.click()
-    assert w._btn_update.text() == "Keep"
+    assert w._btn_update.text() == "Hold"
     w._btn_update.click()
     assert not desk.commands() and w._screen.mode is None
     assert desk.store.keeping()[0] == ["prog"]

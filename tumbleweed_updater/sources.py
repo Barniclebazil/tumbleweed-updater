@@ -121,6 +121,9 @@ class ZypperResult:
     kept_download: int = 0
     # Packages that would come from another supplier (vendor) than now.
     supplier_changes: list[str] = field(default_factory=list)
+    # From which vendor to which, by name, where all of them change alike and
+    # both have a name the window can show.
+    vendor_change: list[str] = field(default_factory=list)
     # The suppliers of extra codecs that the question is about, such as Packman,
     # and whether a software source of theirs is switched on (clash.explain).
     suppliers: dict[str, bool] = field(default_factory=dict)
@@ -145,6 +148,22 @@ class ZypperResult:
     def at_stake(self) -> list[str]:
         """The packages the question is about: they go, or change supplier."""
         return list(dict.fromkeys([*self.would_remove, *self.supplier_changes]))
+
+    @property
+    def holds_nothing_back(self) -> bool:
+        """Whether every update can be installed with the packages at stake kept.
+
+        So with a package that is newer than the one its source has now: zypper
+        would remove it, but nothing needs that (measured, 1.14.101)."""
+        updates = {p.name for p in self.settled if p.action is not Action.REMOVE}
+        return bool(self.kept) and updates <= {p.name for p in self.kept}
+
+    @property
+    def all_held(self) -> list[Package]:
+        """Every package that stays at its version for that, by name: the ones at
+        stake and the ones held back with them."""
+        stake = {p.name: p for p in self.settled if p.name in self.at_stake}
+        return sorted([*stake.values(), *self.held], key=lambda p: p.name)
 
     @property
     def held(self) -> list[Package]:
@@ -272,7 +291,7 @@ class UpdateStatus:
 # into the terminal as soon as the update starts. That terminal is the way out,
 # exactly as it would be for someone running "sudo zypper dup" themselves.
 NEEDS_A_DECISION = (
-    "Some updates need a choice from you. Press Update now and the terminal "
+    "A package conflict needs your decision. Press Update now and the terminal "
     "will list numbered solutions: type the number of the one you want and "
     "press Enter."
 )

@@ -15,7 +15,7 @@ from .sources import NEEDS_A_DECISION, ZypperResult
 # Headline and tray tooltip when the check stopped at a question from the
 # solver (ZypperResult.needs_decision). The same words in both places so the
 # panel and the window cannot disagree.
-WAITING_FOR_A_CHOICE = "Updates are waiting for a choice from you"
+WAITING_FOR_A_CHOICE = "A package conflict needs your decision"
 
 # Follows sources.NEEDS_A_DECISION in the banner. That text is shared with
 # sources.py and says nothing about putting the question off, which only the
@@ -24,8 +24,8 @@ PUT_OFF_A_QUESTION = "To decide later, choose when to be reminded."
 # The banner once the question has been put off: one line, no buttons, and the
 # way back to it is the update button, which stays live.
 DEFERRED_QUESTION = (
-    "Some updates are waiting for a choice from you. Press Update now when "
-    "you are ready to choose."
+    "Some updates are waiting for your decision. Press Update now when you are "
+    "ready to decide."
 )
 
 # What the window says when a check failed and nothing more specific is known.
@@ -104,16 +104,22 @@ def _why_it_is_here(unused: list[str]) -> str:
     is asked: that is the moment somebody wonders what else a removal breaks.
     """
     return (
-        f"{'was' if len(unused) == 1 else 'were'} added automatically to go with "
-        "other software, and no other software on this computer uses "
-        f"{_it(unused)} now."
+        f"{'was' if len(unused) == 1 else 'were'} installed automatically as "
+        f"{'a dependency' if len(unused) == 1 else 'dependencies'}, and no other "
+        f"installed package needs {_it(unused)} any more."
     )
 
 
 def _why_it_matters(wanted: list[str]) -> str:
     it = _it(wanted)
-    each = "yourself, or other software uses"
-    return f"You installed {it} {each} {it}."
+    return f"You installed {it} yourself, or another package needs {it}."
+
+
+def _requires_removing(z: ZypperResult, what: str, updates: str = "all updates") -> str:
+    """Why *what* is at stake. Not every conflict needs a removal."""
+    if z.holds_nothing_back:
+        return f"These updates conflict with {what}."
+    return f"Installing {updates} requires removing {what}."
 
 
 def question_text(z: ZypperResult) -> str:
@@ -130,35 +136,36 @@ def question_text(z: ZypperResult) -> str:
         return f"{NEEDS_A_DECISION} {PUT_OFF_A_QUESTION}"
     if z.unasked and not going:
         return (
-            f"These updates would move {names_text(z.supplier_changes)} to another "
-            "supplier. A program can lose features that way, such as support for "
-            f"some kinds of video. {PUT_OFF_A_QUESTION}"
+            f"These updates would change the vendor of "
+            f"{names_text(z.supplier_changes)}. The vendor is whoever built the "
+            "package. A program can lose features that way, such as support for "
+            f"some video formats. {PUT_OFF_A_QUESTION}"
         )
     if not going:
         return (
-            "Some of these updates clash with software you have. Nothing has to "
-            "be removed, but you need to choose how to settle it. Press Update "
+            "Some of these updates conflict with installed packages. Nothing has "
+            "to be removed, but you need to choose a solution. Press Update "
             "now and the terminal will list numbered solutions: type the number "
             f"of the one you want and press Enter. {PUT_OFF_A_QUESTION}"
         )
     if not wanted:
         it = _it(going)
         return (
-            f"{count(len(going), 'package')} cannot stay if you install all of "
-            f"these updates: {names_text(going)}. "
+            f"{_requires_removing(z, f'{count(len(going), "package")}: {names_text(going)}')} "
             f"{'It' if it == 'it' else 'They'} {_why_it_is_here(going)}\n\n"
-            f"To remove {it} and install the updates, press Update now. The "
+            f"To remove {it} and install all updates, press Update now. The "
             "terminal explains what to type. Or wait and be reminded later: a "
             "later update may not need anything removed. The list below shows "
             "everything that would change."
         )
     too = (
-        f" {names_text(unused)} would go too. No other software uses {_it(unused)}."
+        f" {names_text(unused)} would be removed too. No other installed package "
+        f"needs {_it(unused)}."
         if unused
         else ""
     )
     return (
-        f"Installing all of these updates would remove {names_text(wanted)}. "
+        f"{_requires_removing(z, names_text(wanted))} "
         f"{_why_it_matters(wanted)}{too}\n\n"
         "It is usually better to wait, so choose when to be reminded: a later "
         "update may not need anything removed. If you recently switched off a "
@@ -174,7 +181,7 @@ def answering_text(z: ZypperResult) -> str:
     going, wanted = z.would_remove, z.still_wanted
     if wanted:
         what = (
-            f"Installing everything would remove {names_text(wanted)}. "
+            f"{_requires_removing(z, names_text(wanted))} "
             f"{_why_it_matters(wanted)}\n\n"
             f"To keep {_it(wanted)}, choose a solution that does not remove or "
             f"break {_it(wanted)}."
@@ -424,10 +431,11 @@ def _how_to_answer(z: ZypperResult) -> list[str]:
         names = z.supplier_changes
         return [
             _wrapped(
-                f"{names_text(names, None)} would come from another supplier. zypper, "
-                "the program that installs the updates, does this without asking, "
-                "because Settings allows it. A program can lose features that way, "
-                "such as support for some kinds of video. Before it installs "
+                f"{names_text(names, None)} would change vendor. The vendor is whoever "
+                "built the package. zypper, the program that installs the updates, "
+                "changes it without asking, because Settings allows that. A program "
+                "can lose features that way, such as support for some video formats. "
+                "Before it installs "
                 'anything, zypper lists every change and asks "Continue?". To keep '
                 f"{_it(names)}, type n and press Enter: nothing is installed."
             )
@@ -437,7 +445,7 @@ def _how_to_answer(z: ZypperResult) -> list[str]:
         return [
             _wrapped(
                 f"No software source has {names_text(wanted, None)} any more, and "
-                f"these updates do not work with {it}. zypper, the program that "
+                f"these updates conflict with {it}. zypper, the program that "
                 f"installs the updates, removes {it} without asking about it. "
                 f"{_why_it_matters(wanted)} Before it installs anything, zypper "
                 f'lists every change and asks "Continue?". To keep {it}, type n '
@@ -445,15 +453,15 @@ def _how_to_answer(z: ZypperResult) -> list[str]:
             )
         ]
     lines = [
-        "This update needs a choice from you. zypper, the program that installs "
-        "the updates, describes each clash and lists numbered solutions. Type "
+        "A package conflict needs your decision. zypper, the program that installs "
+        "the updates, describes each conflict and lists numbered solutions. Type "
         "the number of the one you want and press Enter. If you are not sure, "
         "type c and press Enter: nothing is installed, and you can update later."
     ]
     if wanted:
         lines += [
             "",
-            f"Installing everything would remove {names_text(wanted, None)}. "
+            f"{_requires_removing(z, names_text(wanted, None))} "
             f"{_why_it_matters(wanted)} To keep {_it(wanted)}, choose a "
             f"solution that does not remove or break {_it(wanted)}.",
         ]
@@ -474,7 +482,7 @@ def _how_to_answer(z: ZypperResult) -> list[str]:
         "",
         "What the solutions mean, by how they begin in English:",
         "  deinstallation of ...   remove that package",
-        "  keep obsolete ...       keep the version you have of that package",
+        "  keep obsolete ...       keep the currently installed version of that package",
         "  Following actions ...   do everything listed under it",
         "  break ...               update anyway, and that package may stop working",
         "",
@@ -526,7 +534,7 @@ def introduction(
     if firmware:
         steps.append(
             "Firmware update. It asks before it installs anything, and "
-            "there is no snapshot to go back to."
+            "there is no snapshot to roll back to."
         )
     lines = ["The following will run in the terminal below:"]
     lines += [f"  {i}. {text}" for i, text in enumerate(steps, 1)]
@@ -536,9 +544,9 @@ def introduction(
         if choice:
             notes.append(f"Your choice: {choice}")
         if vendor_change:
-            notes.append("Packages may switch to a different supplier (vendor change)")
+            notes.append("Packages may change vendor")
         if no_confirm and question is None:
-            clash = "" if choice else ". If packages clash, the update stops instead of asking."
+            clash = "" if choice else ". A package conflict stops the update instead of asking."
             notes.append(f"Install without asking to confirm{clash}")
         if wait_for_slow_servers:
             notes.append("Wait for slow download servers instead of moving on")

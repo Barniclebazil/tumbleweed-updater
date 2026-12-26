@@ -32,18 +32,24 @@ def test_unused_leftovers_go_and_the_command_is_named_on_the_card():
     assert [o.suggested for o in choice.options] == [True, False]
     assert choice.first is Pick.EVERYTHING
     remove, keep = choice.options
-    assert remove.title == "Remove them and install everything"
+    assert remove.title == "Remove both packages and install all updates"
     assert remove.text == (
-        "2 packages are removed, 3 are updated and 1 is added. 19.1 MB to download. "
-        "The command helpme goes too."
+        "All 3 updates and 1 new package are installed, and 2 packages are removed. This "
+        "also removes the command helpme. 19.1 MB to download."
     )
-    assert keep.title == "Keep them and install the rest"
+    assert keep.title == "Hold both packages and install the other updates"
     assert keep.text == (
-        "Nothing is removed and 1 package is updated. 2 others stay at the version you "
-        "have. 3.1 MB to download."
+        "1 update is installed and nothing is removed. Both packages and 2 others stay at "
+        "the currently installed version for now. 3.1 MB to download."
+    )
+    assert (remove.short, keep.short) == ("Remove both packages", "Hold both packages")
+    assert choice.why == (
+        "Installing all 3 updates requires removing 2 packages: prog and helper. They were "
+        "installed automatically as dependencies, and no other installed package needs "
+        "them any more."
     )
     assert "a week" in " ".join(keep.info)
-    assert "1 package is updated. None of the updates needs" in " ".join(keep.info)
+    assert "1 update is installed, and nothing has to be removed." in " ".join(keep.info)
 
 
 def test_something_in_use_is_kept_and_comes_first():
@@ -51,11 +57,11 @@ def test_something_in_use_is_kept_and_comes_first():
     assert [o.pick for o in choice.options] == [Pick.KEEP, Pick.EVERYTHING]
     keep, remove = choice.options
     assert keep.suggested and not remove.suggested and choice.first is Pick.KEEP
-    assert keep.title == "Keep prog and install the rest"
-    assert remove.title == "Remove both and install everything"
+    assert keep.title == "Hold both packages and install the other updates"
+    assert remove.title == "Remove both packages and install all updates"
     assert "you can no longer use it" in " ".join(remove.info)
     assert "switched off a software source" in " ".join(remove.info)
-    assert "helper would go too" in choice.why
+    assert "helper would be removed too" in choice.why
 
 
 def test_waiting_is_the_advice_when_nothing_can_be_kept():
@@ -71,9 +77,10 @@ def test_waiting_is_the_advice_when_nothing_can_be_kept():
 def test_another_supplier_is_not_suggested():
     choice = before(_clash(going=(), supplier_changes=["codec"]))
     keep, switch = choice.options
-    assert keep.suggested and keep.title == "Keep it and install the rest"
-    assert switch.title == "Switch supplier and install everything"
-    assert "another supplier" in choice.why
+    assert keep.suggested and keep.title == "Hold codec and install the other updates"
+    assert switch.title == "Change vendor and install all updates"
+    assert "requires changing the vendor of codec." in choice.why
+    assert "1 package changes vendor." in switch.text
 
 
 def test_no_choice_where_there_is_none_or_it_could_not_be_worked_out():
@@ -94,17 +101,21 @@ def test_one_of_each_reads_as_one():
         commands={"prog": ["prog"]},
     )
     remove, keep = before(z).options
-    assert remove.title == "Remove it and install everything"
-    assert remove.text.startswith("1 package is removed and 1 is updated.")
-    assert keep.title == "Keep it and wait"
-    assert keep.text == "Nothing is updated. 1 package stays at the version you have."
+    assert remove.title == "Remove prog and install all updates"
+    assert remove.text.startswith("The update is installed and 1 package is removed.")
+    assert keep.title == "Hold prog and wait"
+    assert keep.text == (
+        "No updates are installed. prog and 1 other stay at the currently installed "
+        "version for now."
+    )
+    assert before(z).why.startswith("Installing this update requires removing prog. It was")
     assert "The update is installed" in " ".join(remove.info)
 
 
 def test_a_replaced_package_is_not_counted_as_gone():
     packages = _pkgs(Action.REMOVE, "old") + _pkgs(Action.INSTALL, "new")
     assert choices.outcome_text(packages, 0, ["old"]) == (
-        "Nothing is removed and 1 package is added."
+        "1 new package is installed and nothing is removed."
     )
 
 
@@ -115,7 +126,10 @@ def test_the_pause_turns_the_same_clash_into_ordinary_updates():
     assert paused.keeping == ["prog", "helper"] and paused.download_size == 3_131_035
     assert z.needs_decision  # the original is left alone
     text = choices.keeping_text(paused, "02/01/2027")
-    assert text == "You are keeping prog and helper until 02/01/2027. 2 updates wait for that."
+    assert text == (
+        "prog and helper are held at the currently installed version until 02/01/2027. "
+        "2 other updates are held back with them."
+    )
 
 
 @pytest.mark.parametrize("names", [[], ["prog"], ["prog", "helper", "more"]])
@@ -205,11 +219,35 @@ def test_a_clash_with_packman_says_that_it_usually_passes():
     assert keep.suggested and choice.first is Pick.KEEP
     assert "Packman, which is often a few days behind openSUSE" in choice.why
     assert "libvlc" not in choice.why  # the answers say it
-    assert "1 of these updates comes from another supplier." in remove.text
-    assert "When Packman has caught up" in " ".join(keep.info)
+    assert "1 package changes vendor." in remove.text
+    assert "Once Packman has caught up" in " ".join(keep.info)
     info = " ".join(remove.info)
     assert "no longer want packages from Packman" in info
     assert "switched off a software source" not in info
+
+
+def test_packages_that_only_change_vendor_are_counted_among_those_that_stay():
+    """The card once left them out: "1 other stays" where seven did."""
+    keep = before(_codecs(True)).options[0]
+    # libvlc is not in the list of updates here, so it counts only as held.
+    assert "vlc-codecs and 3 others stay at the currently installed version" in keep.text
+    assert "3 other packages also stay" in " ".join(keep.info)
+
+
+def test_a_conflict_that_holds_nothing_back_does_not_ask_for_a_removal():
+    """wine-mono newer than the one on offer: the other updates do without."""
+    z = _clash(going=("mono",), wanted=["mono"], kept=("lib", "tool", "free", "extra"))
+    z.kept[-1] = z.settled[-1]
+    keep, remove = before(z).options
+    assert before(z).why.startswith("These updates conflict with mono. You installed it")
+    assert keep.text.startswith("All 3 updates and 1 new package are installed, and nothing")
+    assert "mono stays at the currently installed version for now." in keep.text
+
+
+def test_the_vendors_are_named_where_both_are_known():
+    keep, remove = before(_codecs(True, vendor_change=["Packman", "openSUSE"])).options
+    assert "1 package changes vendor, from Packman to openSUSE." in remove.text
+    assert "The vendor is whoever built the package." in " ".join(remove.info)
 
 
 def test_with_packman_switched_off_it_says_how_to_decide():
@@ -233,7 +271,7 @@ def test_leftovers_from_packman_are_no_reason_to_wait():
 
 def test_only_a_supplier_change_still_names_the_packages():
     choice = before(_codecs(True, going=(), wanted=(), supplier_changes=["Mesa"]))
-    assert choice.why.startswith("Mesa can only be updated from another supplier")
+    assert choice.why.startswith("Installing all 3 updates requires changing the vendor of Mesa.")
     assert "Packman" in choice.why
 
 
@@ -249,7 +287,10 @@ def test_losing_the_desktop_is_said_in_so_many_words():
     going = ("kwin6", "plasma6-session", "sddm-qt6")
     keep, remove = before(_clash(going=going, wanted=list(going))).options
     assert keep.suggested
-    assert remove.text.endswith("This removes the Plasma desktop and the login screen.")
+    assert "This removes the Plasma desktop and the login screen." in remove.text
+    # More than two are counted, and the reason names them.
+    assert keep.title == "Hold 3 packages and install the other updates"
+    assert "5 packages stay at the currently installed version" in keep.text
     assert "That includes the Plasma desktop" in " ".join(remove.info)
 
 
