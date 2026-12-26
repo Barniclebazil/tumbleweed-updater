@@ -329,8 +329,9 @@ Each run is also saved to a file by `runlog.py` (`TerminalWidget.log`, a
 `runlog.RunLog`), written as the output arrives, so it survives Clear log, a
 quit, a restart and the app stopping part way. The files are in
 `~/.local/state/tumbleweed-updater/logs` (or under `$XDG_STATE_HOME`), the last
-20 are kept (`runlog.KEEP`), and Menu, then "Saved update logs", opens the
-folder. Only what a redrawn line said last is kept, and colours and cursor
+20 are kept (`runlog.KEEP`), and Menu, then "Saved logs", opens the folder. The
+list of what clean-ups removed is in the same folder (see
+[cleanup.md](cleanup.md)). Only what a redrawn line said last is kept, and colours and cursor
 movements are dropped. A full disk loses the log, not the update.
 
 On screen, the log of a failed run stays until Clear log or the next run,

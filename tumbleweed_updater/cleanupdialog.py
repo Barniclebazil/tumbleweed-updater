@@ -4,11 +4,14 @@ unneeded.find() makes the list and says why a package is doubtful; this shows
 it. Nothing is ticked to begin with. A package can only go together with the
 ones that use it, so ticking one ticks those too, and unticking one unticks
 what it uses. A package that is doubtful only because of another one sits below
-that one, and is ticked along with the last package it was there for. See
-docs/design/cleanup.md.
+that one, and is ticked along with the last package it was there for. Below the
+list is what the selected package is and which commands it has. Every removal is
+added to the list in runlog.py. See docs/design/cleanup.md.
 """
 
 from __future__ import annotations
+
+from datetime import datetime
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -17,16 +20,18 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QHeaderView,
     QLabel,
+    QPlainTextEdit,
+    QSplitter,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
 )
 
-from . import dialogs
+from . import dialogs, runlog
 from .privileged import is_plain
 from .sources import human_bytes
 from .unneeded import Found, Item, Why
-from .wording import names_text
+from .wording import day, names_text
 
 INTRODUCTION = (
     "Open a group to see its packages, and tick the ones to remove. They were "
@@ -52,8 +57,11 @@ ORPHANED_WARNING = (
 SEARCHING = "Looking for packages that are no longer needed…"
 NOTHING_FOUND = "There is nothing to clean up."
 COULD_NOT_LOOK = "Could not look for packages that are no longer needed."
+SELECT_ONE = "Select a package to read what it is and which commands it has."
 REMOVING = "Removing packages. This can take a few minutes…"
 NOT_FINISHED = "The clean-up did not finish."
+SAVED = "The list is saved under Saved logs in the menu."
+NOT_KNOWN = "It is not known which of these packages were removed."
 BUSY = "Wait until the current check or update has finished, then try again."
 WITH_SNAPSHOT = (
     "A snapshot is taken first, so you can go back if something stops working "
@@ -67,6 +75,7 @@ NO_SNAPSHOT = (
 )
 
 
+_DETAILS = Qt.UserRole + 1  # what the box below the list says about a row
 _BECAUSE_OF_ANOTHER = (Why.NEEDED_BY, Why.ADDED_TO)
 
 
@@ -92,6 +101,48 @@ def _packages(count: int) -> str:
     return f"{count} package{'' if count == 1 else 's'}"
 
 
+def _unwrapped(text: str) -> str:
+    """A description without the line breaks its packager put in to fit a
+    terminal. A list item starts a line, and a short line ends one."""
+    lines: list[str] = []
+    joins = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if joins and line and not line.startswith(("- ", "* ", "• ")):
+            lines[-1] += f" {line}"
+        else:
+            lines.append(line)
+        joins = len(raw) >= 50
+    return "\n".join(lines)
+
+
+def details_text(item: Item) -> str:
+    """What the window shows about the selected package.
+
+    The commands come first: a long description would push them out of view."""
+    return (
+        f"{item.name} {item.version}".strip()
+        + f"\nCommands: {', '.join(item.commands) or 'none'}\n\n"
+        + (_unwrapped(item.description) or item.summary or "It has no description.")
+    )
+
+
+def _record_text(now: datetime, groups: list[tuple[str, list[Item]]]) -> str:
+    """The start of an entry in the list of removals. The result comes later."""
+    items = [item for _title, group in groups for item in group]
+    size = human_bytes(sum(item.size for item in items))
+    lines = ["", f"{day(now)} {now:%H:%M}: removing {_packages(len(items))} ({size})"]
+    for title, group in groups:
+        if group:
+            lines.append(f"  {title}:")
+            lines += [
+                f"    {item.name} {item.version} ({human_bytes(item.size)}): "
+                f"{item.summary}"
+                for item in group
+            ]
+    return "\n".join(lines) + "\n"
+
+
 class CleanUpDialog(QDialog):
     """*privileged* removes, *finder* (workers.UnneededFinder) searches.
 
@@ -110,6 +161,7 @@ class CleanUpDialog(QDialog):
         self._package_system_busy = busy
         self._snapshots_ok = snapshots_ok
         self._removing: list[str] = []
+        self._recorded = False  # whether the removal could be written down
         self._ticking = False
         # Whether anything was removed, so the caller can check for updates.
         self.changed = False
@@ -132,7 +184,7 @@ class CleanUpDialog(QDialog):
 
         self._tree = QTreeWidget()
         self._tree.setHeaderLabels(["Package", "Size", "What it is", "Reason"])
-        self._tree.setSelectionMode(QAbstractItemView.NoSelection)
+        self._tree.setSelectionMode(QAbstractItemView.SingleSelection)
         self._tree.setAlternatingRowColors(True)
         header = self._tree.header()
         header.setStretchLastSection(True)
@@ -147,10 +199,23 @@ class CleanUpDialog(QDialog):
         room = self.screen().availableSize()
         self.resize(
             min(sum(columns) * unit + 60, room.width() * 9 // 10),
-            min(34 * self.fontMetrics().lineSpacing(), room.height() * 9 // 10),
+            min(42 * self.fontMetrics().lineSpacing(), room.height() * 9 // 10),
         )
         self._tree.itemChanged.connect(self._on_ticked)
-        layout.addWidget(self._tree, 1)
+        self._tree.itemSelectionChanged.connect(self._on_selected)
+
+        self._details = QPlainTextEdit()
+        self._details.setReadOnly(True)
+        self._details.setPlaceholderText(SELECT_ONE)
+        # Tab leaves it, as it does the list.
+        self._details.setTabChangesFocus(True)
+        splitter = QSplitter(Qt.Vertical)
+        splitter.setChildrenCollapsible(False)
+        splitter.addWidget(self._tree)
+        splitter.addWidget(self._details)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 1)
+        layout.addWidget(splitter, 1)
 
         self._chosen = QLabel()
         layout.addWidget(self._chosen)
@@ -165,10 +230,13 @@ class CleanUpDialog(QDialog):
 
         self._finder.finished.connect(self._on_found)
         self._privileged.removalFinished.connect(self._on_removed)
-        self.finished.connect(self._disconnect)
+        self.finished.connect(self._on_closed)
         self._search()
 
-    def _disconnect(self, _result: int = 0) -> None:
+    def _on_closed(self, _result: int = 0) -> None:
+        if self._unfinished:
+            # Closed before the new list could tell.
+            runlog.add_removal(f"  {NOT_KNOWN}\n")
         for signal, slot in (
             (self._finder.finished, self._on_found),
             (self._privileged.removalFinished, self._on_removed),
@@ -196,13 +264,16 @@ class CleanUpDialog(QDialog):
         self._show(found)
         self._hint.setToolTip("")
         if self._unfinished and not found.error:
-            total = len(self._unfinished)
-            gone = total - len(found.names.intersection(self._unfinished))
+            gone = [name for name in self._unfinished if name not in found.names]
             self._outcome = (
-                f"Removed {gone} of {_packages(total)}."
+                f"Removed {len(gone)} of {_packages(len(self._unfinished))}."
                 if gone
                 else "Nothing was removed."
             )
+            which = f" Removed: {', '.join(gone)}." if gone else ""
+            runlog.add_removal(f"  {self._outcome}{which}\n")
+        elif self._unfinished:
+            runlog.add_removal(f"  {NOT_KNOWN}\n")
         self._unfinished = []
         if found.error:
             plain = is_plain(found.error)
@@ -253,6 +324,7 @@ class CleanUpDialog(QDialog):
             row = QTreeWidgetItem([item.name, human_bytes(item.size), item.summary, why])
             for column, text in ((0, f"{item.name} {item.version}"), (2, item.summary), (3, why)):
                 row.setToolTip(column, text)
+            row.setData(0, _DETAILS, details_text(item))
             (group if above is item else self._rows[above.name]).addChild(row)
             if item.name in self._items:
                 row.setData(0, Qt.UserRole, item.name)
@@ -262,6 +334,11 @@ class CleanUpDialog(QDialog):
         if removable:
             group.setCheckState(0, Qt.Unchecked)
             self._groups.append((group, removable))
+
+    def _on_selected(self) -> None:
+        rows = self._tree.selectedItems()
+        # A group has no details, and then the box says what it is for.
+        self._details.setPlainText(rows[0].data(0, _DETAILS) or "" if rows else "")
 
     # -- ticking ------------------------------------------------------------ #
 
@@ -355,6 +432,16 @@ class CleanUpDialog(QDialog):
             dialogs.show_failure(self, "Could not remove", BUSY)
             return
         self._removing = names
+        # Written now, so that it is there even if the app does not get to the
+        # end of this.
+        plain = [n for n in names if not self._items[n].why]
+        titled = ((LEFTOVERS, plain), (DOUBTFUL, doubtful), (ORPHANED, orphans))
+        self._recorded = runlog.add_removal(
+            _record_text(
+                datetime.now(),
+                [(title, [self._items[n] for n in group]) for title, group in titled],
+            )
+        )
         self._hint.setText(REMOVING)
         self._tree.setEnabled(False)
         self._btn_close.setEnabled(False)
@@ -369,7 +456,12 @@ class CleanUpDialog(QDialog):
         # Also after a failure: some may have gone before it.
         self.changed = True
         self._outcome = f"Removed {_packages(len(names))}." if ok else ""
-        if not ok:
+        if ok:
+            runlog.add_removal(f"  {self._outcome}\n")
+            if self._recorded:
+                self._outcome += f" {SAVED}"
+        else:
+            runlog.add_removal(f"  {NOT_FINISHED} {message}\n")
             self._unfinished = names
             dialogs.show_failure(self, "Could not remove", NOT_FINISHED, message)
         self._search()

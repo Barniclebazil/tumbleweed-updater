@@ -260,7 +260,7 @@ class SettingsDialog(QDialog):
             "The log of a failed update stays on screen until you clear it "
             "with Clear log, or until the next update.\n\n"
             "Clearing removes it from the window only. The last 20 logs are "
-            "saved as files, under Saved update logs in the menu."
+            "saved as files, under Saved logs in the menu."
         )
         grid.addRow("Clear the update log:", self._reset_after)
 

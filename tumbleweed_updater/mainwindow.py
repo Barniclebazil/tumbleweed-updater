@@ -360,7 +360,7 @@ class MainWindow(QMainWindow):
         cleanup_act = QAction("Clean up…", self)
         cleanup_act.triggered.connect(self._open_cleanup)
         # No ellipsis: it opens a folder and asks for nothing.
-        logs_act = QAction("Saved update logs", self)
+        logs_act = QAction("Saved logs", self)
         logs_act.triggered.connect(self._open_logs)
         # No ellipsis: it only shows information and asks for nothing.
         about_act = QAction(f"About {APP_NAME}", self)
@@ -1475,7 +1475,7 @@ class MainWindow(QMainWindow):
     def _open_logs(self) -> None:
         folder = log_dir()
         if not os.path.isdir(folder):
-            self._statusbar("No update has been logged yet.")
+            self._statusbar("There are no saved logs yet.")
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
 

@@ -1548,7 +1548,7 @@ def test_the_menu_lists_snapshots_first_and_quit_last(window):
     assert texts == [
         "Snapshots…",
         "Clean up…",
-        "Saved update logs",
+        "Saved logs",
         "Settings…",
         "About Tumbleweed Updater",
         "Quit",

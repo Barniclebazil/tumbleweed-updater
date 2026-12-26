@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from tumbleweed_updater.runlog import RunLog, log_dir
+from tumbleweed_updater.runlog import KEEP, REMOVALS, RunLog, add_removal, log_dir
 
 NOW = datetime(2026, 12, 1, 9, 30, 5)
 
@@ -88,3 +88,28 @@ def test_the_folder_falls_back_to_the_usual_one(monkeypatch, value):
         monkeypatch.setenv("XDG_STATE_HOME", value)
     monkeypatch.setenv("HOME", "/home/x")
     assert log_dir() == "/home/x/.local/state/tumbleweed-updater/logs"
+
+
+def test_removals_are_added_to_one_file_only_we_can_read():
+    assert add_removal("first\n") and add_removal("second: Müller\n")
+    path = os.path.join(log_dir(), REMOVALS)
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read()
+    assert text.startswith("Packages removed with Clean up")
+    assert text.count("Packages removed with") == 1
+    assert text.endswith("first\nsecond: Müller\n")
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+
+
+def test_updates_never_push_the_list_of_removals_out():
+    add_removal("first\n")
+    for n in range(KEEP + 2):
+        RunLog.start(NOW + timedelta(days=n)).close()
+    assert REMOVALS in os.listdir(log_dir())
+    assert len(os.listdir(log_dir())) == KEEP + 1
+
+
+def test_a_list_that_cannot_be_written_says_so(tmp_path, monkeypatch):
+    (tmp_path / "file").write_text("")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "file"))
+    assert add_removal("first\n") is False

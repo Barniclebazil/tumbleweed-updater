@@ -1,4 +1,5 @@
-"""A copy on disk of what the terminal showed during each update.
+"""A copy on disk of what the terminal showed during each update, and a list
+of what each clean-up removed.
 
 Qt-free. The terminal's own transcript is in memory: Clear log empties it, and
 it is gone when the app quits or the computer restarts, which is when someone
@@ -8,6 +9,9 @@ app stopping half way through.
 zypper redraws a progress line by returning to its start (``\\r``) and writing
 over it, thousands of times in one download. Only what such a line said last is
 kept, and colours and cursor movements are dropped, so the file reads as text.
+
+A clean-up has no terminal. All of them go in one file that is never cut short:
+somebody may miss a package months later, and an entry is a few kilobytes.
 """
 
 from __future__ import annotations
@@ -19,6 +23,12 @@ from datetime import datetime
 from .progress import _ESCAPE
 
 KEEP = 20  # logs; older ones are deleted when a new one starts
+REMOVALS = "removed-packages.log"
+_REMOVALS_HEADING = (
+    "Packages removed with Clean up in Tumbleweed Updater, oldest first.\n"
+    "If an entry does not end with a result, the app was closed before the "
+    "removal had finished.\n"
+)
 _NAME = re.compile(r"^update-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.log$")
 _CONTROL = re.compile(rb"[\x00-\x08\x0b-\x1f\x7f]")
 # An unfinished line longer than this is cut back to its latest redraw.
@@ -45,6 +55,25 @@ def _delete_old(directory: str, keep: int) -> None:
             os.unlink(os.path.join(directory, name))
         except OSError:
             pass
+
+
+def add_removal(text: str) -> bool:
+    """Add *text* to the list of what clean-ups removed. False if it cannot be."""
+    directory = log_dir()
+    try:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        fd = os.open(
+            os.path.join(directory, REMOVALS),
+            os.O_WRONLY | os.O_CREAT | os.O_APPEND,
+            0o600,
+        )
+        with os.fdopen(fd, "a", encoding="utf-8") as fh:
+            if os.fstat(fd).st_size == 0:
+                fh.write(_REMOVALS_HEADING)
+            fh.write(text)
+    except OSError:
+        return False
+    return True
 
 
 class RunLog:

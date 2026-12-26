@@ -82,7 +82,7 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
 | `tray.py`, `icons.py` | Tray icon and menu; renders every icon from one SVG per style. | [icons](docs/design/icons.md) |
 | `runner.py` | Queue of update steps: zypper, Flatpak (system, user, unused runtimes), firmware. | [updating](docs/design/updating.md) |
 | `terminal.py`, `pty_session.py` | A real terminal (`pyte`) running each step on a PTY. | [updating](docs/design/updating.md) |
-| `runlog.py` | Saves each update run to a file; the last 20 are kept. | [updating](docs/design/updating.md) |
+| `runlog.py` | Saves each update run to a file, the last 20 of which are kept, and adds each clean-up to `removed-packages.log`. | [updating](docs/design/updating.md), [cleanup](docs/design/cleanup.md) |
 | `progress.py` | Reads zypper's package counters for the progress bar. | [updating](docs/design/updating.md) |
 | `restart.py` | Whether a restart is waiting: `/run/reboot-needed`, or the boot id for firmware. | [updating](docs/design/updating.md) |
 | `dupargs.py` | Allow-list of `zypper dup` options; `SOLVER_FLAGS` are those the check also takes. | [updating](docs/design/updating.md) |

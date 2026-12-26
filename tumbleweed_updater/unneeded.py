@@ -63,6 +63,8 @@ class Item:
     # For the last two reasons: the listed packages it is only there for. With
     # all of them gone, nothing speaks for it any more.
     kept_by: frozenset[str] = frozenset()
+    commands: tuple[str, ...] = ()
+    description: str = ""
 
 
 @dataclass
@@ -128,6 +130,13 @@ _SAYS_NOTHING = re.compile(
     r"|/usr/share/(licenses|doc|man|info|locale)/"
     r"|/usr/lib/\.build-id"
 )
+
+
+# The packager's own words about one package. They run over several lines, so
+# each answer ends with a character that no description has. rpm does not read
+# "\x1e" as an escape and has to be given the character itself.
+_END = "\x1e"
+_DESCRIPTION = r"%{NAME}\n%{DESCRIPTION}" + _END
 
 
 @dataclass
@@ -292,15 +301,19 @@ def _came_along(name: str, going: set[str], system: _System) -> bool:
     return bool(companions) and companions <= going
 
 
+def _commands(files: list[str]) -> list[str]:
+    return sorted({m.group(4) for m in map(_COMMAND.match, files) if m})
+
+
 def _sign_of_use(name: str, going: set[str], system: _System) -> tuple[Why, str] | None:
     """Why somebody may still want *name*, judged by what is in it."""
     files = system.files.get(name, [])
     if any(_IN_MENU.match(path) for path in files):
         return Why.IN_MENU, ""
-    commands = [m.group(4) for m in map(_COMMAND.match, files) if m]
+    commands = _commands(files)
     if commands:
         # The one named like the package says most.
-        return Why.COMMAND, name if name in commands else min(commands)
+        return Why.COMMAND, name if name in commands else commands[0]
     if any(_SERVICE.match(path) for path in files):
         return Why.SERVICE, ""
     companions = system.companions(name)
@@ -336,22 +349,18 @@ def _sort(names: set[str], system: _System) -> tuple[list[Item], list[Item]]:
 
     plain, doubtful = [], []
     for name in sorted(names, key=str.lower):
-        old = system.items[name]
         why, detail = reasons.get(name, (None, ""))
         used_by = frozenset(system.used_by.get(name, set()) & names)
         kept_by = {
             Why.NEEDED_BY: used_by,
             Why.ADDED_TO: frozenset(system.companions(name) & names),
         }.get(why, frozenset())
-        item = Item(
-            name,
-            old.version,
-            old.size,
-            old.summary,
-            why,
-            detail,
-            used_by,
-            kept_by,
+        item = replace(
+            system.items[name],
+            why=why,
+            detail=detail,
+            used_by=used_by,
+            kept_by=kept_by,
         )
         (doubtful if why else plain).append(item)
     return plain, doubtful
@@ -388,6 +397,25 @@ def _sort_orphans(orphans: set[str], names: set[str], system: _System) -> list[I
     ]
 
 
+def _with_details(items: list[Item], system: _System) -> list[Item]:
+    """*items* with what only a person reads. If rpm does not answer, the
+    descriptions stay empty: nothing is decided by them."""
+    names = [item.name for item in items]
+    answer = leftovers._rpm("-q", "--qf", _DESCRIPTION, *names) if names else ""
+    said = {}
+    for entry in (answer or "").split(_END):
+        name, _, description = entry.partition("\n")
+        said[name] = description.strip()
+    return [
+        replace(
+            item,
+            commands=tuple(_commands(system.files.get(item.name, []))),
+            description=said.get(item.name, ""),
+        )
+        for item in items
+    ]
+
+
 def find() -> Found:
     """What could be removed, sorted. Reads only."""
     roots, error = _list("--unneeded")
@@ -402,7 +430,8 @@ def find() -> Found:
     names = _with_what_only_they_use(set(roots), system)
     plain, doubtful = _sort(names, system)
     listed_once = {n for n in orphans if n in system.items and n not in names}
-    return Found(plain, doubtful, _sort_orphans(listed_once, names, system))
+    orphaned = _sort_orphans(listed_once, names, system)
+    return Found(*(_with_details(g, system) for g in (plain, doubtful, orphaned)))
 
 
 # --------------------------------------------------------------------------- #

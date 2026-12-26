@@ -10,6 +10,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, Signal
 from PySide6.QtWidgets import QApplication, QMainWindow
 
 from tumbleweed_updater import cleanupdialog as cd
+from tumbleweed_updater import runlog
 from tumbleweed_updater.unneeded import WOULD_TAKE_MORE, Found, Item, Why
 
 
@@ -263,7 +264,9 @@ def test_it_stays_open_until_the_removal_is_over(make, boxes):
     dialog._privileged.removalFinished.emit(True, "")
     assert dialog.changed and dialog._finder.started == 2
     dialog._finder.finished.emit(Found())
-    assert dialog._hint.text() == f"Removed 1 package.\n\n{cd.NOTHING_FOUND}"
+    assert dialog._hint.text() == (
+        f"Removed 1 package. {cd.SAVED}\n\n{cd.NOTHING_FOUND}"
+    )
     dialog.reject()
     assert not dialog.isVisible()
 
@@ -307,3 +310,135 @@ def test_a_closed_dialog_gets_no_more_results(make):
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     finder.finished.emit(FOUND)
     runner.removalFinished.emit(True, "")
+
+
+# -- the list of what was removed ------------------------------------------- #
+
+
+def _record():
+    """What the list of removals says, without its heading."""
+    path = os.path.join(runlog.log_dir(), runlog.REMOVALS)
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read()
+    assert text.startswith(runlog._REMOVALS_HEADING)
+    return text.removeprefix(runlog._REMOVALS_HEADING)
+
+
+LISTED = Found(
+    leftovers=[Item("jasper", "4.2-1.3", 1_000_000, "JPEG library")],
+    doubtful=[Item("gpart", "0.3-2.1", 50_000, "Partition finder", Why.COMMAND, "gpart")],
+    orphaned=[Item("earth", "7.3-0", 5_000_000, "Globe", Why.NO_SOURCE)],
+)
+
+
+def test_a_removal_is_written_down_before_it_is_over(make, boxes):
+    dialog = make(LISTED)
+    for name in ("jasper", "gpart", "earth"):
+        _tick(dialog, name)
+    boxes["answer"] = False
+    dialog._on_remove()
+    assert not os.path.exists(runlog.log_dir())  # nothing was started
+
+    boxes["answer"] = True
+    dialog._on_remove()
+    before = _record()
+    first, *rest = before.strip().splitlines()
+    assert first.endswith(f": removing 3 packages ({cd.human_bytes(6_050_000)})")
+    assert [line.strip() for line in rest] == [
+        f"{cd.LEFTOVERS}:",
+        f"jasper 4.2-1.3 ({cd.human_bytes(1_000_000)}): JPEG library",
+        f"{cd.DOUBTFUL}:",
+        f"gpart 0.3-2.1 ({cd.human_bytes(50_000)}): Partition finder",
+        f"{cd.ORPHANED}:",
+        f"earth 7.3-0 ({cd.human_bytes(5_000_000)}): Globe",
+    ]
+    dialog._privileged.removalFinished.emit(True, "")
+    assert _record() == before + "  Removed 3 packages.\n"
+
+
+@pytest.mark.parametrize(
+    "result, said",
+    [
+        (Found(leftovers=[Item("pandoc")]), "Removed 1 of 2 packages. Removed: jasper."),
+        (Found(leftovers=[Item("jasper"), Item("pandoc")]), "Nothing was removed."),
+        (Found(error="zypper exited 1"), cd.NOT_KNOWN),
+        (None, cd.NOT_KNOWN),  # closed before the new list was there
+    ],
+)
+def test_a_failed_removal_is_written_down_with_what_went(make, boxes, result, said):
+    dialog = make()
+    _group(dialog, cd.LEFTOVERS).setCheckState(0, Qt.Checked)
+    dialog._on_remove()
+    before = _record()
+    dialog._privileged.removalFinished.emit(False, WOULD_TAKE_MORE)
+    if result is None:
+        dialog.reject()
+    else:
+        dialog._finder.finished.emit(result)
+        dialog.reject()
+    assert _record() == before + (
+        f"  {cd.NOT_FINISHED} {WOULD_TAKE_MORE}\n  {said}\n"
+    )
+
+
+def test_a_removal_that_cannot_be_written_down_still_happens(make, boxes, monkeypatch):
+    monkeypatch.setattr(cd.runlog, "add_removal", lambda _text: False)
+    dialog = make()
+    _tick(dialog, "jasper")
+    dialog._on_remove()
+    assert dialog._privileged.calls == [["jasper"]]
+    dialog._privileged.removalFinished.emit(True, "")
+    dialog._finder.finished.emit(Found())
+    assert dialog._hint.text() == f"Removed 1 package.\n\n{cd.NOTHING_FOUND}"
+
+
+# -- the selected package ---------------------------------------------------- #
+
+
+def test_the_box_below_shows_the_selected_package(make):
+    snmp = Item(
+        "net-snmp", "5.9-1", why=Why.COMMAND, detail="snmpd",
+        commands=("snmpd", "snmpget"), description="A daemon.",
+    )
+    stuck = Item("old", why=Why.SEVERAL, summary="An old library")
+    dialog = make(Found(doubtful=[snmp], orphaned=[stuck]))
+    assert dialog._details.toPlainText() == ""
+    assert dialog._details.placeholderText() == cd.SELECT_ONE
+
+    dialog._tree.setCurrentItem(dialog._rows["net-snmp"])
+    assert dialog._details.toPlainText() == (
+        "net-snmp 5.9-1\nCommands: snmpd, snmpget\n\nA daemon."
+    )
+    # Also one that cannot be ticked.
+    group = _group(dialog, cd.ORPHANED)
+    dialog._tree.setCurrentItem(group.child(0))
+    assert dialog._details.toPlainText() == "old\nCommands: none\n\nAn old library"
+    dialog._tree.setCurrentItem(group)
+    assert dialog._details.toPlainText() == ""
+
+    dialog._tree.setCurrentItem(dialog._rows["net-snmp"])
+    dialog._finder.finished.emit(Found())
+    assert dialog._details.toPlainText() == ""
+
+
+def test_a_description_loses_its_packagers_line_breaks_but_keeps_its_lists():
+    text = (
+        "Net-SNMP is a suite of applications used to implement SNMP v1, SNMP v2c\n"
+        "and SNMP v3. The suite includes:\n"
+        "\n"
+        "- An extensible agent for responding to SNMP queries including built-in\n"
+        "  support for a wide range of modules\n"
+        "- A graphical MIB browser.\n"
+        "Authors:\n"
+        "--------\n"
+    )
+    assert cd._unwrapped(text).splitlines() == [
+        "Net-SNMP is a suite of applications used to implement SNMP v1, SNMP v2c "
+        "and SNMP v3. The suite includes:",
+        "",
+        "- An extensible agent for responding to SNMP queries including built-in "
+        "support for a wide range of modules",
+        "- A graphical MIB browser.",
+        "Authors:",
+        "--------",
+    ]

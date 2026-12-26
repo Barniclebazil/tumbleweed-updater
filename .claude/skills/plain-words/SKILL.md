@@ -57,6 +57,7 @@ yet, which is not a finding.
 8. `tumbleweed_updater/settingsdialog.py`, `snapshotsdialog.py`,
    `cleanupdialog.py`, `terminal.py`: tab names, labels, tooltips and
    `QMessageBox` text. `unneeded.py`: `FAILURES`.
+   `runlog.py`: `_REMOVALS_HEADING`.
 9. `tumbleweed_updater/repos.py` (`LOCKED_MESSAGE`, used by `set_enabled()`)
    and `privileged.py` (the messages from `NOT_AUTHORISED` to
    `PKEXEC_MISSING`).

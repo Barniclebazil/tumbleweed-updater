@@ -32,12 +32,14 @@ Features:
 9. Finds packages that were installed for other software and that nothing needs
    any more, and removes the ones you tick (Menu → Clean up…). Packages you may
    be using yourself are listed separately, with the reason, and so are packages
-   that none of your software sources has any more. `zypper` takes the same
-   snapshots as for an update.
+   that none of your software sources has any more. Selecting a package shows
+   its description and its commands. `zypper` takes the same snapshots as for an
+   update.
 10. Keeps a log of each update. Closing the window to the tray clears the
     terminal, or you can clear it yourself with Clear log. The log of a failed
     update stays until you clear it or start another update. The last 20 logs
-    are also saved as files (Menu → Saved update logs).
+    are also saved as files (Menu → Saved logs). The same folder has
+    `removed-packages.log`, which lists the packages each clean-up removed.
 11. Keeps a reminder in the window and the tray tooltip while an installed
     update is waiting for a restart.
 12. Skips openSUSE download servers that are far slower than the rest. The app

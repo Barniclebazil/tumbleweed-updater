@@ -86,7 +86,12 @@ _REPEATED = re.compile(r"\[(\w)\\t%\{=NAME\}\\t%\{(\w+)(?::perms)?\}(?:\\t%\{(\w
 _ONCE = r"N\t%{NAME}\t%{VERSION}-%{RELEASE}\t%{SIZE}\t%{SUMMARY}\n"
 
 
-def _rpm(option, _qf, query):
+def _rpm(option, _qf, query, *names):
+    if option == "-q":
+        # rpm reads "\\n" itself, but gives other control characters back as
+        # they are.
+        assert query == "%{NAME}\\n%{DESCRIPTION}\x1e"
+        return "".join(f"{n}\nWhat {n} is,\nin two lines.\x1e" for n in names)
     assert option == "-qa"
     if query == r"%{NAME}\n":
         return "\n".join(PACKAGES)
@@ -131,8 +136,29 @@ def _why(found: Found) -> dict:
 
 def test_a_library_nothing_needs_is_a_plain_leftover(system):
     found = _found(system, "libjasper7")
-    assert found.leftovers == [Item("libjasper7", "1.0-1.1", 1000, "About libjasper7")]
+    (item,) = found.leftovers
+    assert (item.name, item.version, item.size) == ("libjasper7", "1.0-1.1", 1000)
+    assert (item.summary, item.why) == ("About libjasper7", None)
     assert found.doubtful == []
+
+
+def test_each_package_comes_with_its_description_and_commands(system):
+    system["--orphaned"] = ["google-earth-pro-stable"]
+    found = _found(system, "libjasper7", "timidity")
+    (jasper,), (timidity,), (earth,) = found.leftovers, found.doubtful, found.orphaned
+    assert jasper.description == "What libjasper7 is,\nin two lines."
+    assert jasper.commands == ()
+    assert timidity.commands == ("timidity",)
+    assert earth.commands == ("google-earth-pro",) and earth.description
+
+
+def test_without_descriptions_the_list_is_the_same(system, monkeypatch):
+    """Nothing is decided by them, so a missing answer is no error."""
+    monkeypatch.setattr(
+        leftovers, "_rpm", lambda *args: _rpm(*args) if args[0] == "-qa" else None
+    )
+    found = _found(system, "libjasper7")
+    assert [(i.name, i.description) for i in found.leftovers] == [("libjasper7", "")]
 
 
 def test_what_only_a_listed_package_uses_is_found_too(system):

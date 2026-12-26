@@ -69,6 +69,13 @@ nothing but packages in the window, and that is installed in one version. The ot
 are listed with the reason. The question before a removal says how an orphan could be
 got back, since no software source has it.
 
+The box below the list shows the selected package's version, commands and
+description, to help with a doubtful one. `find()` reads the descriptions of the
+listed packages in one rpm query. The packages are not sorted by them, so a missing
+answer leaves the text empty and is not an error. The commands come before the
+description, because a long description pushed them out of view. `_unwrapped()` takes
+out the line breaks that packagers put in to fit a terminal.
+
 ## 4 Ticking
 
 zypper removes whatever uses a package together with it, and a run that cannot ask
@@ -110,7 +117,24 @@ The snapshots before and after come from `snapper-zypp-plugin`, as for an update
 The question before a removal says so, or says that the plug-in is missing. Disk
 space becomes free only when the snapshots that contain the packages are deleted.
 
-## 6 Measurements
+## 6 The list of what was removed
+
+Each removal is added to `removed-packages.log`, beside the saved update logs. zypper
+has a history of its own, but `/var/log/zypp/history` cannot be read without root. An
+entry has the date and time, and the version, size and summary of each package, under
+the title of the group it was in. A package that turns out to be missed is most likely
+to be one from "You may be using these".
+
+1. The packages are written down when the removal starts and the result when it ends,
+   so the entry is there even if the app does not reach the end. After a failure the
+   result names the packages that are gone.
+2. There is one file, and it is never cut short. Somebody may miss a package months
+   later, and the 20 update logs that are kept would have pushed it out by then.
+3. The window writes it as the user. The helper runs as root and does not write in
+   anybody's home folder. A list that cannot be written does not stop the removal, and
+   the window then does not say that there is one.
+
+## 7 Measurements
 
 Measured on 26 December 2026 with zypper 1.14.103 and libzypp 17.38.19. Removals were
 done on a copy of the package database only.
@@ -133,3 +157,18 @@ done on a copy of the package database only.
    removal then failed with exit code 8, because the copy had no `/bin/sh` for the
    package's uninstall script. zypper asked "Abort, retry, ignore?", the terminal hung
    up, and the package stayed. A complete removal of an orphan has not been measured.
+7. A clean-up prevents an update from stopping at a question only if it includes the
+   package that the question is about. The clash of 26 December 2026 was about
+   `ghc-pandoc` and `ghc-skylighting`. The second is a doubtful package, because it
+   includes a command. A dry run of `zypper dup` on copies gave:
+
+   | Removed first | Packages removed | Question from zypper |
+   |---|---|---|
+   | nothing | 0 | yes, about both |
+   | the plain leftovers | 95 | yes, about `ghc-skylighting` |
+   | `ghc-pandoc` and `ghc-skylighting` | 2 | no |
+   | the plain leftovers and `ghc-skylighting` | 96 | no |
+
+8. Reading the descriptions of all 251 listed packages took 0.04 seconds. One of them
+   is not valid UTF-8. rpm does not read `\x1e` in a query as an escape, but passes
+   the character itself through.
