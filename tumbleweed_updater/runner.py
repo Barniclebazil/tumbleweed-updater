@@ -18,6 +18,12 @@ If a step exits non-zero the queue stops and the failure is reported; the user
 can rerun. zypper's own snapshots (via ``snapper-zypp-plugin``) happen inside
 step 1 - we do not manage snapshots ourselves.
 
+An update is run for the terminal or for the window's own screen. For the
+window, zypper gets no "-y" and helper/run-update works out first what it will
+do. The runner then answers "Continue?" itself if the user did not want to be
+asked, and reports every other question (``asked``). Both kinds run in the same
+terminal, which can be looked at and typed in at any time.
+
 A step marked ``best_effort`` is the exception to stopping on a failure: it is
 tidying after the real work, so its failure is noted in the terminal and
 nothing more. A step marked ``can_stop=False`` (firmware) greys out Stop while
@@ -27,14 +33,20 @@ it runs.
 from __future__ import annotations
 
 import time
+from collections import Counter
 from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
+from .follow import FlatpakFollower, PackageFollower, Stage
 from .paths import HELPER_RUN_UPDATE, resolve_helper
 from .mirrorspeed import ALLOW_SLOW_MIRRORS
 from .progress import Phase, ZypperProgress, describe, finishing_permille
 from .pty_session import PtySession
+from .questions import Kind, Listener, Question, by_number
+from .sources import Package
+from .statusfile import CHANGED, Plan, read_plan
+from .wording import names_text
 
 
 # How a step that was interrupted says so: zypper's own code for "stopped by a
@@ -44,6 +56,16 @@ _STOPPED_EXITS = (105, 130)
 # zypper's code for "c" at a question and for "n" at "Continue?" (measured,
 # 1.14.103), but also for other ways of not getting started.
 _ZYPPER_GAVE_UP = 4
+
+# Everything is installed, but a package's own set-up script reported an error
+# (measured, 1.14.101).
+_SCRIPT_FAILED = 107
+
+# How long the output has to rest at a question before it counts as one. zypper
+# writes a question in one go, so this only has to outlast a slow moment.
+_QUIET_MS = 400
+# The same for a line that only looks like a question, "User Name: " say.
+_QUIET_LONGER_MS = 1600
 
 # The progress row once Stop has been pressed.
 STOPPING = "Stopping the update."
@@ -95,6 +117,13 @@ class UpdateRunner(QObject):
     # maximum. A maximum of 0 means a moving bar with no count to show, which
     # only the Flatpak steps and a cancelled run use.
     progressChanged = Signal(str, int, int)
+    # A question that the user has to answer (questions.Question), and that it
+    # has been answered, with answer() or in the terminal.
+    asked = Signal(object)
+    answered = Signal()
+    # What zypper is about to do (statusfile.Plan), as helper/run-update found
+    # just before starting it. Only for an update run for the window.
+    planned = Signal(object)
 
     def __init__(self, terminal, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -127,6 +156,81 @@ class UpdateRunner(QObject):
         self._creep = QTimer(self)
         self._creep.setInterval(500)
         self._creep.timeout.connect(self._emit_progress)
+        self._quiet = QTimer(self)
+        self._quiet.setSingleShot(True)
+        self._quiet.timeout.connect(self._on_quiet)
+        self._reset_run("", False, [])
+
+    def _reset_run(self, window: str, agree: bool, packages: list[Package]) -> None:
+        self._window = window
+        self._agree = agree
+        self.plan: Plan | None = None
+        self.packages = packages
+        self.follower = PackageFollower(packages)
+        self.flatpak = FlatpakFollower()
+        self._listener: Listener | None = None
+        self.question: Question | None = None
+        self._asked_at = 0
+        self._times: Counter = Counter()
+        self._second_look = False
+        self._told_to_stop = False
+        self._went_ahead = False  # past zypper's "Continue?"
+        # For the finished screen: packages left out because they could not be
+        # installed, whether a set-up script failed, and whether packages had
+        # something to say, which is in the terminal.
+        self.skipped: list[str] = []
+        self.script_failed = False
+        self.notes = False
+        # When each stage began, in order. The last entry is the current one.
+        self._stages: list[tuple[Stage | None, float]] = []
+
+    @property
+    def for_the_window(self) -> bool:
+        """Whether this update was started for the window's own screen."""
+        return bool(self._window)
+
+    @property
+    def changed(self) -> bool:
+        """Nothing was installed, because it was no longer what was shown."""
+        return self.plan is not None and self.plan.outcome == CHANGED
+
+    @property
+    def was_stopped(self) -> bool:
+        """The user ended the last update: Stop, or an answer that means it."""
+        return self._cancelling or self._told_to_stop
+
+    @property
+    def installed_nothing(self) -> bool:
+        """Whether that is certain. Only zypper's counters tell."""
+        return (
+            not self.succeeded
+            and self._progress is not None
+            and not self._progress.installed_any
+        )
+
+    @property
+    def progress(self) -> ZypperProgress | None:
+        return self._progress
+
+    @property
+    def doing(self) -> str:
+        """The helper's own heading for what it is doing now."""
+        return self._listener.heading if self._listener else ""
+
+    @property
+    def stage(self) -> Stage | None:
+        return self._stages[-1][0] if self._stages else None
+
+    def seconds(self, stage: Stage) -> int:
+        """How long *stage* has taken so far, over all the times it came up."""
+        ends = [began for _s, began in self._stages[1:]] + [time.monotonic()]
+        return round(
+            sum(
+                end - began
+                for (which, began), end in zip(self._stages, ends)
+                if which is stage
+            )
+        )
 
     @property
     def is_running(self) -> bool:
@@ -162,7 +266,11 @@ class UpdateRunner(QObject):
         flatpak_yes: bool = False,
         allow_slow_mirrors: bool = False,
         do_firmware: bool = False,
+        window: str = "",
+        answer: list[str] | None = None,
     ) -> list[Step]:
+        """*window* is the number of an update run for the window's own screen,
+        and *answer* what the user chose there (helper/run-update --keep, …)."""
         steps: list[Step] = []
         yes = ["-y"] if flatpak_yes else []
         if do_zypper:
@@ -173,6 +281,8 @@ class UpdateRunner(QObject):
                 argv.append(ALLOW_SLOW_MIRRORS)
             if cleanup:
                 argv.append("--cleanup")
+            if window:
+                argv += [f"--window={window}", *(answer or [])]
             argv += dup_args or []
             steps.append(
                 Step(
@@ -234,9 +344,23 @@ class UpdateRunner(QObject):
             )
         return steps
 
-    def start(self, steps: list[Step]) -> None:
+    def start(
+        self,
+        steps: list[Step],
+        *,
+        window: str = "",
+        agree: bool = False,
+        packages: list[Package] | None = None,
+    ) -> None:
+        """Run *steps*. *window* as for build_queue().
+
+        *agree* answers zypper's "Continue?", for a user who does not want to
+        be asked. *packages* is the list the window shows, until the helper has
+        worked out its own.
+        """
         if self._running or not steps:
             return
+        self._reset_run(window, agree, list(packages or []))
         self._queue = list(steps)
         self._running = True
         self._failed_label = None
@@ -279,22 +403,126 @@ class UpdateRunner(QObject):
         asked = self._session.interrupt() or self._session.terminate()
         if asked:
             self._cancelling = True
+            self._quiet.stop()
+            self._question_gone()
             self._stop_creeping()
             self._emit_progress()
         return asked
+
+    # -- questions ------------------------------------------------------------ #
+
+    def times_asked(self) -> int:
+        """How often the question waiting now has come up, this time included.
+        For a package that will not install, only about that package."""
+        return self._times[self._question_key()] if self.question else 0
+
+    def _question_key(self) -> tuple:
+        kind = self.question.kind
+        return kind, self.follower.current if kind is Kind.INSTALL else None
+
+    def answer(self, text: str, *, stops: bool = False) -> None:
+        """Answer the question that is waiting. *stops* when that ends the
+        update, so that the end is not reported as a failure."""
+        if self.question is None or self._session is None:
+            return
+        if self.question.kind is Kind.INSTALL and text == by_number(3):
+            self.follower.skip_current()
+            if self.follower.current is not None:
+                self.skipped.append(self.packages[self.follower.current].name)
+        self._told_to_stop = self._told_to_stop or stops
+        self._send(text)
+        self._question_gone()
+
+    def _send(self, text: str) -> None:
+        self._session.write(text.encode() + b"\n")
+
+    def _question_gone(self) -> None:
+        if self.question is not None:
+            if self.question.kind is Kind.CONTINUE:
+                self._went_ahead = True
+            self.question = None
+            self._note_stage()
+            self.answered.emit()
+
+    def _on_quiet(self) -> None:
+        """The output has rested for a moment. Is something being asked?"""
+        if self._listener is None or self._cancelling or self.question is not None:
+            return
+        question = self._listener.question()
+        if question is None:
+            return
+        if question.kind is Kind.OTHER and not self._second_look:
+            self._second_look = True
+            self._quiet.start(_QUIET_LONGER_MS)
+            return
+        if self._window and question.kind is Kind.CONTINUE and self._agree:
+            # Enter alone is zypper's own default, which is what "-y" gives. So
+            # nothing worse can come of it, should this be another question.
+            self._send("")
+            return
+        if self._window and question.kind is Kind.NOTES:
+            self.notes = True
+            self._send(by_number(1))
+            return
+        self.question = question
+        self._asked_at = self._listener.lines_read
+        self._times[self._question_key()] += 1
+        self._note_stage()
+        self.asked.emit(question)
+
+    def _read_plan(self) -> None:
+        if not self._window or self.plan is not None:
+            return
+        self.plan = read_plan(self._window)
+        if self.plan is not None and not self.changed:
+            self.packages = self.plan.zypper.packages
+            self.follower = PackageFollower(self.packages)
+            self.planned.emit(self.plan)
+
+    # -- stages --------------------------------------------------------------- #
+
+    def _note_stage(self) -> None:
+        stage = self._stage_now()
+        if stage is not self.stage:
+            self._stages.append((stage, time.monotonic()))
+
+    def _stage_now(self) -> Stage | None:
+        kind = self._step.kind.partition("-")[0] if self._step and self._running else ""
+        if kind != "zypper":
+            return {"flatpak": Stage.FLATPAK, "firmware": Stage.FIRMWARE}.get(kind)
+        if self.question is not None and self.question.kind is Kind.CONTINUE:
+            return Stage.CONFIRM
+        if self.question is not None and self.question.kind is Kind.INSTALL:
+            return Stage.INSTALL
+        phase = self._progress.snapshot.phase if self._progress else Phase.WAITING
+        if phase is Phase.WAITING:
+            agreed = self._went_ahead or (self._listener and self._listener.agreed)
+            return Stage.DOWNLOAD if agreed else Stage.READY
+        if phase is Phase.DOWNLOADING:
+            return Stage.DOWNLOAD
+        # The counter is full as soon as the last package starts.
+        if phase is Phase.INSTALLING or self.follower.busy:
+            return Stage.INSTALL
+        return Stage.FINISH
 
     # -- queue pump ---------------------------------------------------------- #
 
     def _next(self) -> None:
         if not self._queue:
             self._running = False
+            self._note_stage()
             self._terminal.detach()
-            self.finished.emit(
-                True,
-                "Finished. No system packages were installed."
-                if self._installs_nothing
-                else "All updates completed.",
-            )
+            if self._installs_nothing:
+                message = "Finished. No system packages were installed."
+            elif self.skipped:
+                message = (
+                    f"The updates are installed, except {names_text(self.skipped)}, "
+                    f"which {'stays' if len(self.skipped) == 1 else 'stay'} at the "
+                    "version you have."
+                )
+            else:
+                message = "All updates completed."
+            self.finished.emit(True, message)
             return
 
         step = self._queue.pop(0)
@@ -310,15 +538,30 @@ class UpdateRunner(QObject):
         self._progress = (
             ZypperProgress(step.download_only) if step.counts_packages else None
         )
+        self._listener = Listener(step.kind, self._progress)
         session.output.connect(self._on_output)
+        self._note_stage()
         self._emit_progress()
         rows, cols = self._terminal.grid_size()
         session.start(step.argv, rows=rows, cols=cols)
 
     def _on_output(self, data: bytes) -> None:
-        if self._progress is None or self._cancelling:
+        self._listener.feed(data)  # before the counters: see there
+        self._second_look = False
+        if self.question is not None and self._listener.lines_read > self._asked_at:
+            self._question_gone()  # answered in the terminal
+        if not self._cancelling:
+            self._quiet.start(_QUIET_MS)
+        if self._listener.heading.startswith(("zypper ", "Not started")):
+            self._read_plan()
+        if self._step.kind.startswith("flatpak"):
+            self.flatpak.feed(data)
+        if self._progress is None:
             return
-        if self._progress.feed(data):
+        self.follower.feed(data)
+        changed = self._progress.feed(data)
+        self._note_stage()
+        if changed and not self._cancelling:
             self._emit_progress()
 
     def _emit_progress(self) -> None:
@@ -355,13 +598,20 @@ class UpdateRunner(QObject):
 
     def _step_done(self, step: Step, code: int) -> None:
         self._stop_creeping()
+        self._quiet.stop()
+        self._question_gone()
+        if step.kind == "zypper":
+            self._read_plan()
         if self._session is not None:
             self._terminal.detach()
             self._session.deleteLater()
             self._session = None
 
         # zypper: 0 ok, 102 reboot needed, 103 restart needed - all successful.
-        if code in (0, 102, 103):
+        # So is 107 from it, which it also gives for a package that was left out.
+        partly = step.kind == "zypper" and code == _SCRIPT_FAILED
+        self.script_failed = partly and not self.skipped or self.script_failed
+        if code in (0, 102, 103) or partly:
             self.succeeded.add(step.kind)
             self._terminal.append_notice("\x1b[1;32m*** done ***\x1b[0m")
             if self._cancelling:
@@ -387,18 +637,30 @@ class UpdateRunner(QObject):
             return
 
         self._running = False
+        self._note_stage()
         self._queue.clear()
         self._failed_label = step.label
         # The terminal keeps the exit code as the record of what happened; the
         # message goes to the window's banner, so it is plain words.
-        if code < 0 or self._cancelling or code in _STOPPED_EXITS:
+        if self.changed:
+            self.nothing_installed = True
+            record = f"“{step.label}” was not started (exit {code})."
+            reason = (
+                "The updates have changed since the list was made, so nothing was "
+                "installed. The app is making a new list."
+            )
+        elif code < 0 or self.was_stopped or code in _STOPPED_EXITS:
             record = f"“{step.label}” was stopped" + (
                 f" (exit {code})." if code > 0 else "."
             )
-            reason = (
-                f"{step.what} was stopped. The terminal below shows how far "
-                "it got. Press Update now when you want to install the rest."
-            )
+            if self._window and self.installed_nothing:
+                self.nothing_installed = True
+                reason = f"{step.what} was stopped before it installed anything."
+            else:
+                reason = (
+                    f"{step.what} was stopped. The terminal shows how far it got. "
+                    "Press Update now when you want to install the rest."
+                )
         elif (
             step.kind == "zypper"
             and code == _ZYPPER_GAVE_UP
@@ -412,13 +674,12 @@ class UpdateRunner(QObject):
             reason = (
                 f"{step.what} ended before it installed anything. If you "
                 "cancelled it, you can update whenever you are ready. If not, "
-                "the terminal below shows why."
+                "the terminal shows why."
             )
         else:
             record = f"“{step.label}” failed (exit {code})."
             reason = (
-                f"{step.what} did not finish. The terminal below shows what "
-                "happened."
+                f"{step.what} did not finish. The terminal shows what happened."
             )
         self._terminal.append_notice(f"\x1b[1;31m*** {record} ***\x1b[0m")
         self.finished.emit(False, reason)

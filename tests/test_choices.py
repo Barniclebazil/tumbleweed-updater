@@ -1,0 +1,174 @@
+"""What the app recommends for each clash and each question, and its words."""
+
+import pytest
+
+from tumbleweed_updater import choices
+from tumbleweed_updater.choices import Pick, apply_pause, before, during
+from tumbleweed_updater.questions import Kind, Question
+from tumbleweed_updater.sources import Action, Package, ZypperResult
+
+
+def _pkgs(action, *names):
+    old, new = ("1", "") if action is Action.REMOVE else ("1", "2")
+    return [Package(n, action, new, "" if action is Action.INSTALL else old) for n in names]
+
+
+def _clash(wanted=(), kept=("free",), going=("prog", "helper"), **more):
+    settled = _pkgs(Action.REMOVE, *going) + _pkgs(Action.UPGRADE, "lib", "tool", "free")
+    return ZypperResult(
+        needs_decision=True,
+        settled=settled + _pkgs(Action.INSTALL, "extra"),
+        settled_download=19_073_934,
+        still_wanted=list(wanted),
+        kept=None if kept is None else _pkgs(Action.UPGRADE, *kept),
+        kept_download=3_131_035,
+        **more,
+    )
+
+
+def test_unused_leftovers_go_and_the_command_is_named_on_the_card():
+    choice = before(_clash(commands={"helper": ["helpme"]}))
+    assert [o.pick for o in choice.options] == [Pick.EVERYTHING, Pick.KEEP]
+    assert [o.suggested for o in choice.options] == [True, False]
+    assert choice.first is Pick.EVERYTHING
+    remove, keep = choice.options
+    assert remove.title == "Remove them and install everything"
+    assert remove.text == (
+        "2 packages are removed, 3 are updated and 1 is added. 19.1 MB to download. "
+        "The command helpme goes too."
+    )
+    assert keep.title == "Keep them and install the rest"
+    assert keep.text == (
+        "Nothing is removed and 1 package is updated. 2 others stay at the version you "
+        "have. 3.1 MB to download."
+    )
+    assert "a week" in " ".join(keep.info)
+
+
+def test_something_in_use_is_kept_and_comes_first():
+    choice = before(_clash(wanted=["prog"]))
+    assert [o.pick for o in choice.options] == [Pick.KEEP, Pick.EVERYTHING]
+    keep, remove = choice.options
+    assert keep.suggested and not remove.suggested and choice.first is Pick.KEEP
+    assert keep.title == "Keep prog and install the rest"
+    assert remove.title == "Remove both and install everything"
+    assert "you can no longer use it" in " ".join(remove.info)
+    assert "switched off a software source" in " ".join(remove.info)
+    assert "helper would go too" in choice.why
+
+
+def test_waiting_is_the_advice_when_nothing_can_be_kept():
+    choice = before(_clash(wanted=["prog"], kept=None))
+    assert [o.pick for o in choice.options] == [Pick.EVERYTHING]
+    assert not choice.options[0].suggested and choices.WAITING_IS_BETTER in choice.why
+    # Leftovers can go all the same.
+    assert before(_clash(kept=None)).options[0].suggested
+
+
+def test_another_supplier_is_not_suggested():
+    choice = before(_clash(going=(), supplier_changes=["codec"]))
+    keep, switch = choice.options
+    assert keep.suggested and keep.title == "Keep it and install the rest"
+    assert switch.title == "Switch supplier and install everything"
+    assert "another supplier" in choice.why
+
+
+def test_no_choice_where_there_is_none_or_it_could_not_be_worked_out():
+    assert before(ZypperResult()) is None
+    assert before(ZypperResult(needs_decision=True)) is None
+
+
+def test_without_snapshots_nothing_promises_one():
+    info = " ".join(before(_clash(), snapshots_ok=False).options[0].info)
+    assert "No snapshot is taken" in info and "open Snapshots" not in info
+
+
+def test_one_of_each_reads_as_one():
+    z = ZypperResult(
+        needs_decision=True,
+        settled=_pkgs(Action.REMOVE, "prog") + _pkgs(Action.UPGRADE, "lib"),
+        kept=[],
+        commands={"prog": ["prog"]},
+    )
+    remove, keep = before(z).options
+    assert remove.title == "Remove it and install everything"
+    assert remove.text.startswith("1 package is removed and 1 is updated.")
+    assert keep.title == "Keep it and wait"
+    assert keep.text == "Nothing is updated. 1 other stays at the version you have."
+    assert "The update is installed" in " ".join(remove.info)
+
+
+def test_a_replaced_package_is_not_counted_as_gone():
+    packages = _pkgs(Action.REMOVE, "old") + _pkgs(Action.INSTALL, "new")
+    assert choices.outcome_text(packages, 0, ["old"]) == (
+        "Nothing is removed and 1 package is added."
+    )
+
+
+def test_the_pause_turns_the_same_clash_into_ordinary_updates():
+    z = _clash()
+    paused = apply_pause(z, ["helper", "prog"])
+    assert not paused.needs_decision and paused.count == 1
+    assert paused.keeping == ["prog", "helper"] and paused.download_size == 3_131_035
+    assert z.needs_decision  # the original is left alone
+    text = choices.keeping_text(paused, "02/01/2027")
+    assert text == "You are keeping prog and helper until 02/01/2027. 2 updates wait for that."
+
+
+@pytest.mark.parametrize("names", [[], ["prog"], ["prog", "helper", "more"]])
+def test_another_clash_is_asked_about(names):
+    assert apply_pause(_clash(), names).needs_decision
+
+
+def test_no_pause_when_keeping_no_longer_works():
+    assert apply_pause(_clash(kept=None), ["prog", "helper"]).needs_decision
+
+
+SAFE = {
+    Kind.KEY: "#1",
+    Kind.UNVERIFIED: "#2",
+    Kind.SAME_FILE: "#2",
+    Kind.DAMAGED: "",
+    Kind.CLASH: "",
+}
+
+
+@pytest.mark.parametrize("kind, sent", SAFE.items())
+def test_the_careful_answer_is_the_one_suggested(kind, sent):
+    card = during(Question(kind, answers=3))
+    assert [a.send for a in card.answers if a.suggested] == [sent]
+    assert card.answers[0].suggested
+
+
+def test_trusting_a_key_is_the_last_answer_zypper_shows():
+    assert [a.send for a in during(Question(Kind.KEY, answers=3)).answers] == ["#1", "#3"]
+    assert [a.send for a in during(Question(Kind.KEY, answers=2)).answers] == ["#1", "#2"]
+
+
+def test_a_failure_is_tried_again_and_then_not():
+    def best(kind, times):
+        card = during(Question(kind, answers=3), times)
+        return [(a.send, a.stops) for a in card.answers if a.suggested]
+
+    assert best(Kind.DOWNLOAD, 1) == best(Kind.DOWNLOAD, 2) == [("#2", False)]
+    assert best(Kind.DOWNLOAD, 3) == [("#1", True)]
+    assert best(Kind.INSTALL, 1) == [("#2", False)]
+    assert best(Kind.INSTALL, 2) == [("#3", False)]
+
+
+@pytest.mark.parametrize("kind", [Kind.LICENCE, Kind.FIRMWARE])
+def test_nothing_is_suggested_where_the_decision_is_the_user_s(kind):
+    assert not any(a.suggested for a in during(Question(kind, answers=2)).answers)
+
+
+def test_an_unknown_question_goes_to_the_terminal():
+    assert during(Question(Kind.OTHER)) is None
+    assert during(Question(Kind.CONTINUE)) is None
+
+
+@pytest.mark.parametrize(
+    "size, text",
+    [(0, "0 kB"), (400, "1 kB"), (999_400, "999 kB"), (19_073_934, "19.1 MB"), (2_500_000_000, "2.5 GB")],
+)
+def test_sizes(size, text):
+    assert choices.size_text(size) == text

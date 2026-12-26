@@ -86,10 +86,13 @@ def finishing_permille(seconds: float) -> int:
 
 
 # Terminal control codes: CSI sequences (colour, clear line, cursor movement),
-# character-set choices such as "ESC ( B", and the two-character ones. Removed
+# OSC ones (Flatpak's percentage for the terminal's own window), character-set
+# choices such as "ESC ( B", and the two-character ones. Removed
 # before a line is read, since zypper puts them in front of the counter when it
 # redraws a line.
-_ESCAPE = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|[()*+].|[^\[()*+])")
+_ESCAPE = re.compile(
+    rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()*+].|[^\[()*+])"
+)
 _LINE_BREAK = re.compile(rb"[\r\n]")
 _DOWNLOAD = re.compile(rb"\((\d+)/(\d+)\),")
 _INSTALL = re.compile(rb"^\s*\(\s*(\d+)/(\d+)\) \S")
