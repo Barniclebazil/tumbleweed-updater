@@ -121,6 +121,12 @@ class ZypperProgress:
         self._preloaded = 0.0  # the share of the preload done, 0 to 1
         self.snapshot = Snapshot(Phase.WAITING)
 
+    @property
+    def installed_any(self) -> bool:
+        """Whether a package has gone in or out. Not the same as the phase,
+        which goes back to downloading if zypper fetches more in between."""
+        return self._to_install > 0
+
     def feed(self, data: bytes) -> bool:
         """Read another chunk of output. True if the snapshot changed."""
         before = self.snapshot

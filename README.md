@@ -12,7 +12,10 @@ Features:
    of an update.
 3. Runs the update in an embedded terminal, so you answer `zypper`'s prompts
    (the resolver's "Choose from above solutions", vendor changes, and so on) as
-   if you had run `zypper dup` yourself. A bar shows how far it has got.
+   if you had run `zypper dup` yourself. A bar shows how far it has got. When
+   packages clash, the window names the ones that would be removed before the
+   update starts, and says whether you installed them or other software uses
+   them. The terminal explains the solutions that `zypper` offers.
 4. Stops between packages. Stop update lets `zypper` finish the package it is
    installing and then stops it. If the app quits during a system update, the
    update carries on without it, and stops only if it needs an answer.

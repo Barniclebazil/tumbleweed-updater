@@ -25,6 +25,8 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from enum import Enum
 
+from . import leftovers
+
 
 def _int(value: str | None) -> int:
     try:
@@ -100,10 +102,24 @@ class ZypperResult:
     # out. Not an error: the upgrade can still run, interactively, and the user
     # answers the question in the terminal. See NEEDS_A_DECISION.
     needs_decision: bool = False
+    # With needs_decision, what the update would change if zypper settled the
+    # question by itself, and which of the removals among it are still wanted.
+    # See explain_question(). Not part of count: it is not what will happen
+    # until the user has answered. Empty when it could not be worked out.
+    settled: list[Package] = field(default_factory=list)
+    still_wanted: list[str] = field(default_factory=list)
 
     @property
     def count(self) -> int:
         return len(self.packages)
+
+    @property
+    def would_remove(self) -> list[str]:
+        """The packages that would go if zypper settled the question itself."""
+        # Each name once: two versions of one package are two entries.
+        return list(
+            dict.fromkeys(p.name for p in self.settled if p.action is Action.REMOVE)
+        )
 
 
 def human_bytes(n: int) -> str:
@@ -202,16 +218,18 @@ class UpdateStatus:
 # zypper
 # --------------------------------------------------------------------------- #
 
-# What the window says when ZypperResult.needs_decision is set. Read by someone
-# who has never heard of a repository, like everything else that reaches the
-# window. It names no cause on purpose: two packages that clash and programs
+# What the window says when ZypperResult.needs_decision is set and
+# explain_question() found nothing out; wording.question_text() has the rest.
+# Read by someone who has never heard of a repository, like everything else
+# that reaches the window. It names no cause: two packages that clash and programs
 # left behind by a source that went away look the same from here (a question
 # the solver could not ask), and zypper's own description of which it is goes
 # into the terminal as soon as the update starts. That terminal is the way out,
 # exactly as it would be for someone running "sudo zypper dup" themselves.
 NEEDS_A_DECISION = (
-    "Some updates need a decision from you. Press Update now and the terminal "
-    "will list the options: type the number of the one you want and press Enter."
+    "Some updates need a choice from you. Press Update now and the terminal "
+    "will list numbered solutions: type the number of the one you want and "
+    "press Enter."
 )
 
 
@@ -283,14 +301,20 @@ def parse_zypper_dup_xml(xml_text: str) -> ZypperResult:
         if action is None:
             continue
         for sol in group.findall("solvable"):
-            if sol.get("kind", "package") != "package":
+            # xmlout.rnc says "kind"; zypper 1.14.103 writes "type". Read as
+            # "kind" alone, the openSUSE product counted as a package.
+            if sol.get("type", sol.get("kind", "package")) != "package":
                 continue
+            new, old = sol.get("edition", ""), sol.get("edition-old", "")
+            if action is Action.REMOVE:
+                # The only version it gives is the one that is installed.
+                new, old = "", old or new
             result.packages.append(
                 Package(
                     name=sol.get("name", "?"),
                     action=action,
-                    new_version=sol.get("edition", ""),
-                    old_version=sol.get("edition-old", ""),
+                    new_version=new,
+                    old_version=old,
                     arch=sol.get("arch", ""),
                 )
             )
@@ -312,7 +336,8 @@ ZYPPER_EXIT_ZYPP_LOCKED = 7
 def check_zypper(solver_args: list[str] | None = None, timeout: int = 120) -> ZypperResult:
     """Run a dry-run dup against already-refreshed metadata.
 
-    *solver_args* come from dupargs.SOLVER_FLAGS and nowhere else."""
+    *solver_args* come from dupargs.SOLVER_FLAGS, plus _SETTLE from
+    explain_question(), and nowhere else."""
     try:
         proc = subprocess.run(
             [
@@ -350,6 +375,25 @@ def check_zypper(solver_args: list[str] | None = None, timeout: int = 120) -> Zy
         stderr = proc.stderr.strip().splitlines()
         res.error = stderr[-1] if stderr else f"zypper exited {proc.returncode}"
     return res
+
+
+# Lets zypper answer its own questions. For a dry run only, and kept out of
+# dupargs so that no real update can have it: with a source switched off it
+# answered "remove Steam" (measured, zypper 1.14.103).
+_SETTLE = "--force-resolution"
+
+
+def explain_question(result: ZypperResult, solver_args: list[str] | None = None) -> None:
+    """Fill in what the question in *result* comes to, with a second dry run.
+
+    The first one stops at the question and lists nothing, so without this the
+    window could only say that there is one. If the second one fails, *result*
+    is left alone and the window says just that. It took 0.8s."""
+    trial = check_zypper([*(solver_args or []), _SETTLE])
+    if trial.error or trial.needs_decision:
+        return
+    result.settled = trial.packages
+    result.still_wanted = leftovers.still_wanted(result.would_remove)
 
 
 # --------------------------------------------------------------------------- #

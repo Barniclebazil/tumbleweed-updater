@@ -65,9 +65,66 @@ update button, the system tickbox and the tray's "Update now…"
 is the only place the user can answer. That is what `sudo zypper dup` offers at
 a shell. That run goes through `settings.interactive_dup_args()`, dropping
 `-y`/`--no-confirm` whatever Settings says, and the terminal intro tells the
-user to type a number. The banner is `sources.NEEDS_A_DECISION` (decided in
-`banner.decide()`), plain, and names no cause, since the terminal is about to
-name it in zypper's own words.
+user to type a number.
+
+`sources.explain_question()` works out what the question comes to. It repeats
+the dry run with `--force-resolution`, which lets zypper settle the clash
+itself, and stores the resulting list in `ZypperResult.settled`. The window
+shows that list under "System packages (waiting for your choice)" and does not
+count it, since it depends on the answer. `helper/check` does this only when
+every software source answered: with one missing, zypper would remove whatever
+came from it.
+
+`--force-resolution` is for the dry run only and is not in `dupargs.py`. It
+settles a clash by removing programs without asking.
+
+`leftovers.still_wanted()` sorts the packages that would go. A package is a
+leftover when all of these are true:
+
+1. It is listed in `/var/lib/zypp/AutoInstalled`, so nobody asked for it by name.
+2. No package that stays requires or recommends it.
+3. It was not added to go with another package, as a translation is. Of the 265
+   translation packages measured, 262 say so with a `locale(…)` provide, 4 have
+   a supplement and 3 have neither, so names ending in `-lang` count as well. A
+   translation is a leftover only together with what it translates.
+4. It has no entry in the application menu.
+
+Everything else, and everything when rpm gives no answer, counts as wanted.
+`wording.question_text()` then has four notices: leftovers only (the banner
+offers Update now), something still wanted (the banner advises waiting and
+offers only the reminders), a clash that removes nothing, and
+`sources.NEEDS_A_DECISION` when the second dry run failed. The notice says that no
+other software uses a leftover and does not call the removal safe, because
+ghc-skylighting, for example, also has a command that somebody could use.
+
+Measured on 26 December 2026 with zypper 1.14.103, on copies of the package
+database:
+
+1. Snapshot 20261224 had a newer ghc-skylighting-core than the one
+   ghc-skylighting and ghc-pandoc were built for. The second dry run removed
+   those two, as the "deinstallation of" answers did. It took 0.8s, and the
+   rpm queries another 0.8s.
+2. With the non-OSS source switched off as well, it also removed Steam, which
+   the user had installed.
+3. With the openh264 source switched off, it removed mozilla-openh264 and
+   downgraded libopenh264-8.
+4. Answering "c" at the question and "n" at "Continue?" both gave exit code 4.
+   `runner.py` therefore reports exit 4 with no package installed
+   (`ZypperProgress.installed_any`) as an update that ended before it installed
+   anything (`UpdateRunner.nothing_installed`). After an update that asked the
+   question, the banner shows that without orange (`Facts.run_declined`).
+
+`wording._how_to_answer()` explains zypper's solutions in the terminal by how
+they begin, and never by number, because zypper numbers them itself and the
+order changes. It gives every package name in full, since the window's list is
+hidden during an update. The first solution of the clash above ran to 31 lines,
+which pushes that explanation out of sight, so while the question is asked the
+banner keeps the one instruction that matters (`Facts.answering`,
+`wording.answering_text()`).
+
+Waiting does not help when the user switched the source off, because that is
+not a failed refresh and the question is explained as usual. The notice about
+something still wanted therefore also says to switch the source back on.
 
 ## 3 PAGER
 

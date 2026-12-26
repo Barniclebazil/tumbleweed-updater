@@ -23,7 +23,7 @@ from enum import Enum, auto
 
 from . import wording
 from .settings import DEFER_QUESTION, DEFER_SOURCES
-from .sources import NEEDS_A_DECISION, ZypperResult
+from .sources import ZypperResult
 
 
 class Do(Enum):
@@ -52,6 +52,11 @@ class Facts:
     snapshots_ok: bool = True
     # Failures of the app's own jobs, which nothing in the status file says.
     run_failure: str | None = None
+    # That failure is an update the user was asked about and that installed
+    # nothing: most likely their own "no", so not a problem.
+    run_declined: bool = False
+    # An update is running that asks the user zypper's question.
+    answering: bool = False
     check_failure: str | None = None
     check_failure_detail: str = ""
     # (alias, name) of sources an older version of the app switched off.
@@ -115,25 +120,34 @@ def decide(f: Facts) -> Banner | None:
     put_off = None
 
     # Our own jobs failing come first: they are what just happened.
-    for failure in (f.run_failure, f.check_failure):
+    for failure, wrong in (
+        (f.run_failure, not f.run_declined),
+        (f.check_failure, True),
+    ):
         if failure:
             parts.append(failure)
-            problem = True
+            problem = problem or wrong
     if f.check_failure and f.check_failure_detail:
         details.append(f.check_failure_detail)
 
     stuck = is_stuck(z)
     if z.needs_decision and not z.count and not stuck:
-        if question_put_off(z, f.deferral):
+        if f.answering:
+            # The terminal's own explanation scrolls away under zypper's
+            # solutions, some of which run to 30 lines. This stays in sight.
+            parts.append(wording.answering_text(z))
+        elif question_put_off(z, f.deferral):
             # One line and no buttons, like a source put off: the choice has
             # been made, and the update button is still the way in.
             parts.append(wording.DEFERRED_QUESTION)
         else:
-            # The words stay off the cause, which zypper states itself once
-            # the run starts. The button is the window's own update button.
-            parts.append(f"{NEEDS_A_DECISION} {wording.PUT_OFF_A_QUESTION}")
+            parts.append(wording.question_text(z))
             put_off = DEFER_QUESTION
-            button, action = wording.UPDATE_BUTTON, Do.UPDATE
+            if not z.still_wanted:
+                # The window's own update button. Left out when the update
+                # would take something that is in use: the advice then is to
+                # wait, and the other button is still there.
+                button, action = wording.UPDATE_BUTTON, Do.UPDATE
 
     if stuck:
         # sources.py sees only the solver giving up and cannot tell a source

@@ -148,3 +148,21 @@ def test_a_needed_decision_survives_the_round_trip(tmp_path):
 def test_a_status_file_without_needs_decision_reads_as_no():
     status = statusfile.from_dict({"zypper": {"packages": []}})
     assert status.zypper.needs_decision is False
+
+
+def test_what_a_question_comes_to_survives_the_round_trip(tmp_path):
+    path = str(tmp_path / "status.json")
+    status = UpdateStatus(
+        zypper=ZypperResult(
+            needs_decision=True,
+            settled=[Package("steam", Action.REMOVE, "", "1.0", "x86_64")],
+            still_wanted=["steam"],
+        )
+    )
+    statusfile.write(status, path)
+    back = statusfile.read(path).zypper
+    assert back.settled == status.zypper.settled
+    assert back.still_wanted == ["steam"]
+    # A file from before this existed.
+    old = statusfile.from_dict({"zypper": {"needs_decision": True}}).zypper
+    assert old.settled == [] and old.still_wanted == []

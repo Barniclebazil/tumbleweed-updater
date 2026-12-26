@@ -208,7 +208,7 @@ class SettingsDialog(QDialog):
             "If packages in the update clash with each other, the update stops "
             "and nothing is installed. If the last check for updates found a "
             "clash, zypper asks in the terminal for that update, so that you "
-            "can choose a fix.\n\n"
+            "can choose a solution.\n\n"
             "zypper options: -y --auto-agree-with-licenses\n"
             "flatpak option: -y"
         )

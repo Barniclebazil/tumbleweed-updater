@@ -54,16 +54,11 @@ def to_dict(status: UpdateStatus) -> dict:
             "space_diff": status.zypper.space_diff,
             "need_reboot": status.zypper.need_reboot,
             "need_restart": status.zypper.need_restart,
-            "packages": [
-                {
-                    "name": p.name,
-                    "action": p.action.value,
-                    "new": p.new_version,
-                    "old": p.old_version,
-                    "arch": p.arch,
-                }
-                for p in status.zypper.packages
-            ],
+            "packages": _packages_out(status.zypper.packages),
+            # Also added after SCHEMA 1, read back with .get: an older file
+            # reads as "could not be worked out".
+            "settled": _packages_out(status.zypper.settled),
+            "still_wanted": list(status.zypper.still_wanted),
         },
         "flatpak": {
             "error": status.flatpak.error,
@@ -93,16 +88,9 @@ def from_dict(data: dict) -> UpdateStatus:
         space_diff=int(z.get("space_diff", 0) or 0),
         need_reboot=bool(z.get("need_reboot", False)),
         need_restart=bool(z.get("need_restart", False)),
-        packages=[
-            Package(
-                name=p.get("name", "?"),
-                action=_action(p.get("action")),
-                new_version=p.get("new", ""),
-                old_version=p.get("old", ""),
-                arch=p.get("arch", ""),
-            )
-            for p in z.get("packages", [])
-        ],
+        packages=_packages_in(z.get("packages")),
+        settled=_packages_in(z.get("settled")),
+        still_wanted=[str(name) for name in z.get("still_wanted") or []],
     )
     fres = FlatpakResult(
         error=f.get("error"),
@@ -124,6 +112,32 @@ def from_dict(data: dict) -> UpdateStatus:
         snapshots_ok=bool(data.get("snapshots_ok", True)),
         solver_args=[str(a) for a in data.get("solver_args") or []],
     )
+
+
+def _packages_out(packages: list[Package]) -> list[dict]:
+    return [
+        {
+            "name": p.name,
+            "action": p.action.value,
+            "new": p.new_version,
+            "old": p.old_version,
+            "arch": p.arch,
+        }
+        for p in packages
+    ]
+
+
+def _packages_in(value: list[dict] | None) -> list[Package]:
+    return [
+        Package(
+            name=p.get("name", "?"),
+            action=_action(p.get("action")),
+            new_version=p.get("new", ""),
+            old_version=p.get("old", ""),
+            arch=p.get("arch", ""),
+        )
+        for p in value or []
+    ]
 
 
 def _repo_pairs(value: object) -> list[tuple[str, str]]:

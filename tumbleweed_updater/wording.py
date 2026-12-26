@@ -7,7 +7,10 @@ see "Conventions" in CLAUDE.md. banner.py decides which of these is shown.
 
 from __future__ import annotations
 
+import textwrap
 from datetime import date, datetime, timezone
+
+from .sources import NEEDS_A_DECISION, ZypperResult
 
 # Headline and tray tooltip when the check stopped at a question from the
 # solver (ZypperResult.needs_decision). The same words in both places so the
@@ -21,8 +24,8 @@ PUT_OFF_A_QUESTION = "To decide later, choose when to be reminded."
 # The banner once the question has been put off: one line, no buttons, and the
 # way back to it is the update button, which stays live.
 DEFERRED_QUESTION = (
-    "Some updates are waiting for a decision from you. Press Update now when "
-    "you are ready to make it."
+    "Some updates are waiting for a choice from you. Press Update now when "
+    "you are ready to choose."
 )
 
 # What the window says when a check failed and nothing more specific is known.
@@ -69,6 +72,102 @@ RESTART_BUTTON = "Restart now…"
 def count(n: int, singular: str, plural: str | None = None) -> str:
     """A number with the word that goes with it: "1 update", "12 updates"."""
     return f"{n} {singular if n == 1 else (plural or singular + 's')}"
+
+
+def names_text(names: list[str], most: int | None = 4) -> str:
+    """Names in a sentence: "a", "a and b", "a, b, c and 9 more".
+
+    *most* of None gives every name."""
+    if most is not None and len(names) > most:
+        shown, last = names[: most - 1], f"{len(names) - most + 1} more"
+    else:
+        shown, last = names[:-1], names[-1]
+    return f"{', '.join(shown)} and {last}" if shown else last
+
+
+def _it(names: list[str]) -> str:
+    return "it" if len(names) == 1 else "them"
+
+
+def _unused(z: ZypperResult) -> list[str]:
+    """The packages that would go and that no other software uses."""
+    return [name for name in z.would_remove if name not in z.still_wanted]
+
+
+def _why_it_matters(wanted: list[str]) -> str:
+    it = _it(wanted)
+    each = "yourself, or other software uses"
+    return f"You installed {it} {each} {it}."
+
+
+def question_text(z: ZypperResult) -> str:
+    """The notice when the check stopped at a question from zypper.
+
+    The question reads as a riddle in zypper's words: it names libraries
+    nobody has heard of and does not say whether anything uses them. So this
+    says what installing everything would cost, whether that matters here, and
+    which way to go. It never calls a removal safe, only unused by other
+    software, because that is all sources.explain_question() can know.
+    """
+    going, wanted, unused = z.would_remove, z.still_wanted, _unused(z)
+    if not z.settled:
+        return f"{NEEDS_A_DECISION} {PUT_OFF_A_QUESTION}"
+    if not going:
+        return (
+            "Some of these updates clash with software you have. Nothing has to "
+            "be removed, but you need to choose how to settle it. Press Update "
+            "now and the terminal will list numbered solutions: type the number "
+            f"of the one you want and press Enter. {PUT_OFF_A_QUESTION}"
+        )
+    if not wanted:
+        it = _it(going)
+        return (
+            f"{count(len(going), 'package')} cannot stay if you install all of "
+            f"these updates: {names_text(going)}. "
+            f"{'It was' if it == 'it' else 'They were'} added automatically to go "
+            f"with other software, and no other software on this computer uses "
+            f"{it} now.\n\n"
+            f"To remove {it} and install the updates, press Update now. The "
+            "terminal explains what to type. Or wait and be reminded later: a "
+            "later update may not need anything removed. The list below shows "
+            "everything that would change."
+        )
+    too = (
+        f" {names_text(unused)} would go too. No other software uses {_it(unused)}."
+        if unused
+        else ""
+    )
+    return (
+        f"Installing all of these updates would remove {names_text(wanted)}. "
+        f"{_why_it_matters(wanted)}{too}\n\n"
+        "It is usually better to wait, so choose when to be reminded: a later "
+        "update may not need anything removed. If you recently switched off a "
+        "software source, switch it back on instead.\n\n"
+        "If you do not want to wait, press Update now. The terminal explains how "
+        f"to keep {names_text(wanted)}. The list below shows everything that "
+        "would change."
+    )
+
+
+def answering_text(z: ZypperResult) -> str:
+    """The notice while the update runs and zypper asks its question."""
+    if z.still_wanted:
+        what = (
+            f"To keep {names_text(z.still_wanted)}, choose a solution that does "
+            f"not remove or break {_it(z.still_wanted)}."
+        )
+    elif z.would_remove:
+        what = (
+            f"To remove {names_text(z.would_remove)}, choose the solution that "
+            'begins "deinstallation of" each time.'
+        )
+    else:
+        what = "Choose one of the numbered solutions in the terminal."
+    return (
+        f"{what} Type its number and press Enter. If you are not sure, type c and "
+        "press Enter, and nothing is installed. Scroll up in the terminal to see "
+        "what the solutions mean."
+    )
 
 
 def updates_available(total: int) -> str:
@@ -280,6 +379,62 @@ def relative_time(iso: str) -> str:
     return f"{count(secs // 86400, 'day')} ago"
 
 
+def _wrapped(text: str) -> str:
+    """A paragraph for the terminal, which breaks a long line mid-word."""
+    return textwrap.fill(text, 78, break_long_words=False, break_on_hyphens=False)
+
+
+def _how_to_answer(z: ZypperResult) -> list[str]:
+    """What the terminal says about the question zypper is about to ask.
+
+    The solutions are explained without numbers, and not as a numbered list:
+    zypper numbers its own, in an order that changes. It prints them in the
+    user's language, so the English is given as English. Every name is given in
+    full, because the window's list is hidden while the update runs.
+    """
+    wanted, unused = z.still_wanted, _unused(z)
+    lines = [
+        "This update needs a choice from you. zypper, the program that installs "
+        "the updates, describes each clash and lists numbered solutions. Type "
+        "the number of the one you want and press Enter. If you are not sure, "
+        "type c and press Enter: nothing is installed, and you can update later."
+    ]
+    if wanted:
+        lines += [
+            "",
+            f"Installing everything would remove {names_text(wanted, None)}. "
+            f"{_why_it_matters(wanted)} To keep {_it(wanted)}, choose a "
+            f"solution that does not remove or break {_it(wanted)}.",
+        ]
+    if unused:
+        lines += [
+            "",
+            f"No other software uses {names_text(unused, None)}. To remove "
+            f"{_it(unused)}, choose the solution that begins \"deinstallation of\" "
+            f"and names {'it' if len(unused) == 1 else 'one of them'}.",
+        ]
+    expected = (
+        f"Only {names_text(z.would_remove, None)} should be listed as REMOVED."
+        if unused and not wanted
+        else "Check what it says will be REMOVED."
+    )
+    return [
+        *map(_wrapped, lines),
+        "",
+        "What the solutions mean, by how they begin in English:",
+        "  deinstallation of ...   remove that package",
+        "  keep obsolete ...       keep the version you have of that package",
+        "  Following actions ...   do everything listed under it",
+        "  break ...               update anyway, and that package may stop working",
+        "",
+        _wrapped(
+            "Before it installs anything, zypper lists every change and asks "
+            f'"Continue?". {expected} Type y to go ahead or n to stop. Enter alone '
+            "means y."
+        ),
+    ]
+
+
 def introduction(
     *,
     system: bool,
@@ -287,7 +442,7 @@ def introduction(
     flatpak_user: bool,
     firmware: bool,
     snapshots_ok: bool,
-    asks_a_question: bool,
+    question: ZypperResult | None,
     no_confirm: bool,
     vendor_change: bool,
     wait_for_slow_servers: bool,
@@ -299,7 +454,8 @@ def introduction(
 
     It ends with the exact command. The free-text options are stored in the
     user's config, so this is the only place the argument list that will run as
-    root can be seen.
+    root can be seen. *question* is the check's result when it stopped at a
+    question for the user to answer in this run, or None.
     """
     flatpak = flatpak_system or flatpak_user
     steps = []
@@ -326,7 +482,7 @@ def introduction(
     if system:
         if vendor_change:
             notes.append("Packages may switch to a different supplier (vendor change)")
-        if no_confirm and not asks_a_question:
+        if no_confirm and question is None:
             notes.append(
                 "Install without asking to confirm. If packages clash, the "
                 "update stops instead of asking."
@@ -351,18 +507,13 @@ def introduction(
             "Keep the computer plugged in. Some of the firmware will not "
             "install while it runs on battery.",
         ]
-    if system and asks_a_question:
-        lines += [
-            "",
-            "This update needs a choice from you. zypper will explain the "
-            "problem and list numbered ways to settle it. Type a number and "
-            "press Enter.",
-        ]
+    if system and question is not None:
+        lines += ["", *_how_to_answer(question)]
         if no_confirm:
-            lines.append(
-                '"Install without asking me to confirm" is overridden for this '
-                "update, so zypper will also ask before it installs anything."
-            )
+            lines += [
+                "",
+                '"Install without asking me to confirm" is off for this update.',
+            ]
     if system:
         lines += ["", "  $ " + " ".join(["zypper", "dup", *dup_args])]
     return "\n".join(lines)

@@ -41,6 +41,9 @@ from .pty_session import PtySession
 # signal" (measured on 1.14.101: Ctrl-C at a question and while downloading),
 # and the shell's code for Ctrl-C, which helper/run-update uses.
 _STOPPED_EXITS = (105, 130)
+# zypper's code for "c" at a question and for "n" at "Continue?" (measured,
+# 1.14.103), but also for other ways of not getting started.
+_ZYPPER_GAVE_UP = 4
 
 # The progress row once Stop has been pressed.
 STOPPING = "Stopping the update."
@@ -104,6 +107,8 @@ class UpdateRunner(QObject):
         # a firmware refusal at the end must not lose the offer a finished
         # system update earned.
         self.succeeded: set[str] = set()
+        # The system update ended at a question or before its first package.
+        self.nothing_installed = False
         self._step: Step | None = None
         self._step_no = 0
         self._steps = 0
@@ -236,6 +241,7 @@ class UpdateRunner(QObject):
         self._running = True
         self._failed_label = None
         self.succeeded = set()
+        self.nothing_installed = False
         self._step_no = 0
         self._steps = len(steps)
         # zypper options typed in Settings that stop short of installing.
@@ -392,6 +398,21 @@ class UpdateRunner(QObject):
             reason = (
                 f"{step.what} was stopped. The terminal below shows how far "
                 "it got. Press Update now when you want to install the rest."
+            )
+        elif (
+            step.kind == "zypper"
+            and code == _ZYPPER_GAVE_UP
+            and self._progress is not None
+            and not self._progress.installed_any
+        ):
+            # Saying no is not a failure, and zypper does not tell the two
+            # apart. No package counter was seen, so this much is certain.
+            self.nothing_installed = True
+            record = f"“{step.label}” ended before installing anything (exit {code})."
+            reason = (
+                f"{step.what} ended before it installed anything. If you "
+                "cancelled it, you can update whenever you are ready. If not, "
+                "the terminal below shows why."
             )
         else:
             record = f"“{step.label}” failed (exit {code})."

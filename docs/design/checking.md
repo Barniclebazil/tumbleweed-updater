@@ -282,8 +282,8 @@ together by `Banner.put_off` (the reason, or None), and
 `check/deferredFor`, and there are two: `DEFER_SOURCES` (a source is
 unreachable; offered with `wording.missing_sources_text()`) and `DEFER_QUESTION`
 (the check stopped at the solver's question, `needs_decision`, and is not
-`banner.is_stuck()`; offered with `NEEDS_A_DECISION` plus
-`wording.PUT_OFF_A_QUESTION`). `deferred_for()` reads a config from before
+`banner.is_stuck()`; offered with `wording.question_text()`, see section 2 of
+[updating.md](updating.md)). `deferred_for()` reads a config from before
 reasons existed as `DEFER_SOURCES`, since that was the only thing that could be
 put off; clearing or expiring the date removes both keys.
 

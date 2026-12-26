@@ -2082,3 +2082,61 @@ def test_putting_off_reports_a_count(window, prefs_restored):
     _checked(window, needs_decision=True)
     window._banner.tomorrow.click()
     assert len(seen) == 2
+
+
+def test_a_question_lists_what_would_change_without_counting_it(window):
+    """The list depends on the answer, so it is shown but is not "2 updates"."""
+    _apply(
+        window,
+        needs_decision=True,
+        settled=[
+            Package("ghc-pandoc", Action.REMOVE, "", "3.14", "x86_64"),
+            Package("alts", Action.UPGRADE, "1.3", "1.2", "x86_64"),
+        ],
+    )
+    group = window._tree.topLevelItem(0)
+    assert group.text(0) == "System packages (waiting for your choice)"
+    assert [group.child(i).text(0) for i in range(2)] == [
+        "To be removed (1)", "To be updated (1)"
+    ]
+    row = group.child(0).child(0)
+    assert (row.text(0), row.text(1), row.text(2)) == ("ghc-pandoc", "3.14", "")
+    assert window._headline.text() == wording.WAITING_FOR_A_CHOICE
+    assert window._visible_total() == 0
+    assert _banner_button(window) == "Update now…"
+
+
+def test_a_question_about_something_in_use_leaves_the_update_to_the_window(window):
+    text = _apply(
+        window,
+        needs_decision=True,
+        settled=[Package("steam", Action.REMOVE, "", "1.0", "x86_64")],
+        still_wanted=["steam"],
+    )
+    assert "better to wait" in text
+    assert window._banner.button.isHidden()
+    assert _the_remind_buttons_are_showing(window)
+    assert window._btn_update.isEnabled()
+
+
+def test_the_banner_follows_a_question_through_the_update(window, monkeypatch):
+    """Help while it is asked, then no orange over the user's own "no"."""
+    _apply(
+        window,
+        needs_decision=True,
+        settled=[Package("ghc-pandoc", Action.REMOVE, "", "3.14", "x86_64")],
+    )
+    _start_update(window, monkeypatch)
+    assert window._banner.label.text().startswith("To remove ghc-pandoc, choose")
+    assert not _the_remind_buttons_are_showing(window)
+
+    window._runner.nothing_installed = True
+    window._on_run_finished(False, "The system update ended before it installed anything.")
+    text = window._banner.label.text()
+    assert "ended before" in text and "1 package cannot stay" in text
+    assert "#f67400" not in window._banner.styleSheet()
+
+    # A real failure still is one.
+    window._runner.nothing_installed = False
+    window._on_run_finished(False, "The system update did not finish.")
+    assert "#f67400" in window._banner.styleSheet()

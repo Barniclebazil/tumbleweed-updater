@@ -38,7 +38,8 @@ yet, which is not a finding.
 1. `tumbleweed_updater/wording.py`: the headlines and banner constants,
    `missing_sources_text()`, `closing()`, `stuck_sources_text()`,
    `locked_text()`, `switched_off_text()`, `deferred_sources_text()`,
-   `next_reminder()`, `relative_time()` and `introduction()`.
+   `next_reminder()`, `question_text()`, `answering_text()`, `relative_time()` and
+   `introduction()` with `_how_to_answer()`.
 2. `tumbleweed_updater/banner.py` (`decide()`: button labels and any text built
    there) and `bannerbox.py` ("Remind me" buttons, the tooltip's "Technical
    details:").

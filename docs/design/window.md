@@ -78,7 +78,8 @@ since a failed run keeps its log whatever `RESET_AFTER_UPDATE` says.
 ## 5 Greying the banner button
 
 The primary banner button ("Wait for it and retry", "Switch X back on", "Restart
-now…", and, for `needs_decision`, "Update now…", which calls
+now…", and, for `needs_decision` with nothing still wanted among the packages
+that would go, "Update now…", which calls
 `_on_update_clicked` since the terminal is where the question is answered) is
 greyed out (`MainWindow._update_banner_button()`) while a check, an update or
 another source change is running: a check starts by itself as soon as an update

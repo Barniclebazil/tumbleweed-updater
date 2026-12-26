@@ -470,3 +470,37 @@ def test_only_the_system_update_promises_to_finish_the_package(app):
         assert runner.cancel()
         assert seen[-1] == (text, 0, 0)
         assert _wait(lambda: done != [])
+
+
+@pytest.mark.parametrize(
+    "output, expected",
+    [
+        ("Choose from above solutions (c): c", "ended before it installed anything"),
+        ("(1/2) Installing: a", "did not finish"),
+        # Fetching more after the first package is not a fresh start.
+        ("(1/3), x\\n(1/3) Installing: a\\n(2/3), y", "did not finish"),
+    ],
+)
+def test_saying_no_to_zypper_is_not_reported_as_a_failure(app, output, expected):
+    """zypper gives 4 for "c" and "n", and nothing was installed. The same code
+    after a package went in is a failure."""
+    term = TerminalWidget()
+    runner = UpdateRunner(term)
+    results = []
+    runner.finished.connect(lambda ok, msg: results.append((ok, msg)))
+    runner.start(
+        [
+            Step(
+                "Updating the system",
+                ["sh", "-c", f"printf '{output}\\n'; exit 4"],
+                "The system update",
+                counts_packages=True,
+                kind="zypper",
+            )
+        ]
+    )
+    assert _wait(lambda: results)
+    assert results[0][0] is False
+    assert expected in results[0][1]
+    assert "exit" not in results[0][1]
+    assert runner.nothing_installed is (expected != "did not finish")

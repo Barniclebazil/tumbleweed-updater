@@ -258,3 +258,79 @@ def test_a_flatpak_check_that_never_ends_is_a_failure(monkeypatch):
     slow = sources.subprocess.TimeoutExpired("flatpak", 60)
     result = _flatpak(monkeypatch, slow, _Answer())
     assert result.failed == ("system",)
+
+
+# A real capture, trimmed: zypper 1.14.103 on 26/12/2026 with
+# --force-resolution, the non-OSS source switched off as well.
+SETTLED = """<?xml version='1.0'?>
+<stream>
+<message type="info">Computing distribution upgrade...</message>
+<install-summary download-size="19073934" space-usage-diff="-113033326" space-usage-installed="107545526" space-usage-removed="220578852" packages-to-change="42" need-restart="0" need-reboot="0">
+<to-upgrade>
+<solvable type="package" name="alts" edition="1.2-2.1" arch="x86_64" repository="download.opensuse.org-oss" edition-old="1.2-1.9" arch-old="x86_64"/>
+<solvable type="product" name="openSUSE" edition="20261224-0" arch="x86_64" repository="download.opensuse.org-oss" edition-old="20261223-0" arch-old="x86_64" summary="openSUSE Tumbleweed"/>
+</to-upgrade>
+<to-remove>
+<solvable type="package" name="ghc-pandoc" edition="3.14-4.2" arch="x86_64" repository="@System"/>
+<solvable type="package" name="steam" edition="1.0.0.87-1.2" arch="x86_64" repository="@System"/>
+</to-remove>
+</install-summary>
+<prompt id="0"><text>Continue?</text></prompt>
+</stream>
+"""
+
+
+def test_the_product_is_not_counted_as_a_package():
+    names = [p.name for p in parse_zypper_dup_xml(SETTLED).packages]
+    assert names == ["ghc-pandoc", "steam", "alts"]
+
+
+def test_a_removal_gives_the_version_that_is_installed():
+    removed = parse_zypper_dup_xml(SETTLED).packages[0]
+    assert (removed.old_version, removed.new_version) == ("3.14-4.2", "")
+
+
+def _answers(monkeypatch, settled, returncode=0):
+    """zypper stops at the question unless it may settle it. Returns the calls."""
+    calls = []
+
+    def run(argv, **_kw):
+        calls.append(argv)
+        if "--force-resolution" in argv:
+            return _Answer(returncode, settled)
+        return _Answer(4, SOLVER_QUESTION)
+
+    monkeypatch.setattr(sources.subprocess, "run", run)
+    monkeypatch.setattr(
+        sources.leftovers, "still_wanted", lambda names: [n for n in names if n == "steam"]
+    )
+    return calls
+
+
+def test_a_question_is_explained_by_a_second_dry_run(monkeypatch):
+    calls = _answers(monkeypatch, SETTLED)
+    result = check_zypper(["--no-recommends"])
+    sources.explain_question(result, ["--no-recommends"])
+
+    assert result.would_remove == ["ghc-pandoc", "steam"]
+    assert result.still_wanted == ["steam"]
+    # Still a question, and still nothing that counts as an update.
+    assert result.needs_decision and result.count == 0
+    assert "--dry-run" in calls[-1] and "--no-recommends" in calls[-1]
+
+
+def test_a_second_dry_run_that_fails_leaves_the_question_as_it_was(monkeypatch):
+    for settled, code in ((LOCK_XML, 7), (SOLVER_QUESTION, 4), ("", 1)):
+        _answers(monkeypatch, settled, code)
+        result = check_zypper()
+        sources.explain_question(result)
+        assert result.needs_decision and result.error is None
+        assert result.settled == [] and result.still_wanted == []
+
+
+def test_no_real_update_can_settle_questions_by_itself():
+    """It would remove programs without asking."""
+    from tumbleweed_updater import dupargs
+
+    assert dupargs.unknown_args([sources._SETTLE]) == [sources._SETTLE]
+    assert sources._SETTLE not in dupargs.SOLVER_FLAGS

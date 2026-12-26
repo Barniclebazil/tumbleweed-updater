@@ -85,6 +85,7 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
 | `restart.py` | Whether a restart is waiting: `/run/reboot-needed`, or the boot id for firmware. | [updating](docs/design/updating.md) |
 | `dupargs.py` | Allow-list of `zypper dup` options; `SOLVER_FLAGS` are those the check also takes. | [updating](docs/design/updating.md) |
 | `sources.py` | Parsers and checks for zypper, Flatpak and firmware. | [checking](docs/design/checking.md) |
+| `leftovers.py` | Which packages a clash would remove are still wanted. | [updating](docs/design/updating.md) |
 | `statusfile.py` | The schema between the two halves, including `solver_args`. | [checking](docs/design/checking.md) |
 | `intervals.py` | Label to `OnCalendar=` map for the timer. | [checking](docs/design/checking.md) |
 | `packagekit.py`, `workers.py` | Waits for zypper's lock; background checks off the UI thread. | [checking](docs/design/checking.md) |
@@ -102,10 +103,10 @@ Each of these can be broken without a test or an error showing it at once.
 
 1. `sources.py`, `statusfile.py`, `intervals.py`, `dupargs.py`, `paths.py`,
    `snapshots.py`, `packagekit.py`, `autostart.py`, `repos.py`, `progress.py`,
-   `mirrorspeed.py`, `termthemes.py`, `konsole.py`, `runlog.py`, `restart.py`
-   and `wording.py` stay Qt-free. They are imported by the root helpers, shared
-   between GUI modules, or kept so to be testable without a display. Other GUI
-   modules may import Qt freely.
+   `mirrorspeed.py`, `termthemes.py`, `konsole.py`, `runlog.py`, `restart.py`,
+   `leftovers.py` and `wording.py` stay Qt-free. They are imported by the root
+   helpers, shared between GUI modules, or kept so to be testable without a
+   display. Other GUI modules may import Qt freely.
 2. Every helper validates its own arguments. polkit pins the program's path,
    never its argv, and an authorisation can stay cached for minutes.
 3. Never pass `-y` to `fwupdmgr`: it also agrees to send a hardware report. It also
@@ -128,6 +129,9 @@ Each of these can be broken without a test or an error showing it at once.
     `Makefile`, `packaging/tumbleweed-updater.spec` and `paths.py`.
 12. The banner is rebuilt on every render. A message that must last is state on
     the window, passed to `banner.decide()`.
+13. `--force-resolution` is for the check's second dry run only
+    (`sources.explain_question()`). Never add it to `dupargs.py`: in a real
+    update it removes programs without asking.
 
 ### Appearance (the user's decisions)
 
