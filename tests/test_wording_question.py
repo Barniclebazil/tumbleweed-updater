@@ -18,6 +18,11 @@ LEFTOVERS = _question("ghc-pandoc", "ghc-skylighting")
 IN_USE = _question("steam", "ghc-pandoc", wanted=["steam"])
 NO_REMOVAL = _question()
 UNKNOWN = ZypperResult(needs_decision=True)
+# Said wherever the user has to decide, in the same words.
+WHY = (
+    "were added automatically to go with other software, and no other software "
+    "on this computer uses them now."
+)
 
 
 def _introduction(z, no_confirm=False):
@@ -34,8 +39,7 @@ def _introduction(z, no_confirm=False):
 def test_leftovers_are_named_and_the_update_is_offered():
     banner = decide(Facts(zypper=LEFTOVERS))
     assert banner.text.startswith("2 packages cannot stay if you install all")
-    assert ": ghc-pandoc and ghc-skylighting. They were added automatically" in banner.text
-    assert "no other software on this computer uses them now" in banner.text
+    assert f": ghc-pandoc and ghc-skylighting. They {WHY}" in banner.text
     assert banner.action is Do.UPDATE and banner.put_off == DEFER_QUESTION
     assert not banner.problem
 
@@ -83,7 +87,7 @@ def test_long_lists_of_names_are_cut_short():
 
 def test_the_terminal_says_which_solution_removes_a_leftover():
     text = _introduction(LEFTOVERS)
-    assert "No other software uses ghc-pandoc and ghc-skylighting." in text
+    assert f"ghc-pandoc and ghc-skylighting {WHY}" in text
     assert 'begins "deinstallation of" and names one of them' in text
     assert "Only ghc-pandoc and ghc-skylighting should be listed as REMOVED." in text
     assert "Enter alone means y" in text
@@ -92,7 +96,7 @@ def test_the_terminal_says_which_solution_removes_a_leftover():
 def test_the_terminal_says_how_to_keep_something_in_use():
     text = _introduction(IN_USE, no_confirm=True)
     assert "To keep it, choose a solution that does not remove or break it." in text
-    assert "No other software uses ghc-pandoc." in text
+    assert "ghc-pandoc was added automatically" in text
     # "Only these should go" would be wrong whichever way the user answers.
     assert "should be listed" not in text
     assert "is off for this update" in text
@@ -109,8 +113,10 @@ def test_the_terminal_names_every_package():
 @pytest.mark.parametrize(
     "z, expected",
     [
-        (LEFTOVERS, "To remove ghc-pandoc and ghc-skylighting, choose"),
-        (IN_USE, "To keep steam, choose a solution that does not remove or break it."),
+        (LEFTOVERS, "To remove them, choose the solution that begins"),
+        (LEFTOVERS, f"ghc-pandoc and ghc-skylighting {WHY}"),
+        (IN_USE, "would remove steam. You installed it yourself, or other"),
+        (IN_USE, "To keep it, choose a solution that does not remove or break it."),
         (NO_REMOVAL, "Choose one of the numbered solutions"),
         (UNKNOWN, "Choose one of the numbered solutions"),
     ],

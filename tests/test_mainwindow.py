@@ -2127,7 +2127,7 @@ def test_the_banner_follows_a_question_through_the_update(window, monkeypatch):
         settled=[Package("ghc-pandoc", Action.REMOVE, "", "3.14", "x86_64")],
     )
     _start_update(window, monkeypatch)
-    assert window._banner.label.text().startswith("To remove ghc-pandoc, choose")
+    assert window._banner.label.text().startswith("ghc-pandoc was added automatically")
     assert not _the_remind_buttons_are_showing(window)
 
     window._runner.nothing_installed = True

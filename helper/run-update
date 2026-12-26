@@ -99,7 +99,7 @@ _OUR_CHECK = tuple({resolve_helper(HELPER_CHECK), HELPER_CHECK})
 # 0 = ok, 102 = reboot needed, 103 = restart needed - all successful upgrades.
 _OK_EXITS = (0, 102, 103)
 
-# Printed when an upgrade that skipped slow servers fails. If every server fell
+# Printed when an upgrade that skipped slow servers fails and one was too slow. If every server fell
 # under the minimum at once, libzypp gives up on the packages ("Some packages
 # could not be provided") rather than waiting.
 _SLOW_SERVERS_HINT = (
@@ -404,8 +404,10 @@ def _stopped_by(missing: list[str]) -> str:
     )
 
 
-def _upgrade(args: list[str], *, no_refresh: bool = False) -> int:
+def _upgrade(args: list[str], *, no_refresh: bool = False) -> tuple[int, str]:
     """Run the dup, optionally telling zypper not to refresh first.
+
+    Returns its exit code and everything it printed.
 
     ``--no-refresh`` is a global zypper option, so it goes before the command.
     It is passed only when our own refresh above already failed, and it is what
@@ -413,7 +415,7 @@ def _upgrade(args: list[str], *, no_refresh: bool = False) -> int:
     """
     argv = ["zypper", *(["--no-refresh"] if no_refresh else []), "dup", *args]
     _heading(" ".join(argv))
-    return _run_zypper(argv)[0]
+    return _run_zypper(argv)
 
 
 # Options this script owns, stripped off the front before the rest is handed to
@@ -651,16 +653,20 @@ def _refresh_and_upgrade(args: list[str], *, cleanup: bool) -> int:
             "are used instead."
         )
 
-    rc = _upgrade(args, no_refresh=rc != 0)
+    rc, output = _upgrade(args, no_refresh=rc != 0)
     if _must_stop():
         # Nothing more to say or do. The code is zypper's own answer, because
         # it may have been too far along to stop and have finished after all.
         return 0 if rc in _OK_EXITS else rc
     if rc not in _OK_EXITS and missing:
         _heading(_stopped_by(missing))
-    if rc not in _OK_EXITS and "ZYPP_CONF" in os.environ:
-        # Whether slow servers were the cause is not known: the dup's output is
-        # not examined. This only says what to try if they were.
+    if (
+        rc not in _OK_EXITS
+        and "ZYPP_CONF" in os.environ
+        and mirrorspeed.timed_out(output)
+    ):
+        # Only when a download did time out. It used to follow every failed
+        # update, a "c" at zypper's question included.
         _heading(_SLOW_SERVERS_HINT)
     if rc not in _OK_EXITS:
         return rc

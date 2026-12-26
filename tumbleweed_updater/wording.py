@@ -94,6 +94,19 @@ def _unused(z: ZypperResult) -> list[str]:
     return [name for name in z.would_remove if name not in z.still_wanted]
 
 
+def _why_it_is_here(unused: list[str]) -> str:
+    """The rest of a sentence about leftovers: why they came, who uses them.
+
+    The same words before the update, in the terminal and while the question
+    is asked: that is the moment somebody wonders what else a removal breaks.
+    """
+    return (
+        f"{'was' if len(unused) == 1 else 'were'} added automatically to go with "
+        "other software, and no other software on this computer uses "
+        f"{_it(unused)} now."
+    )
+
+
 def _why_it_matters(wanted: list[str]) -> str:
     it = _it(wanted)
     each = "yourself, or other software uses"
@@ -124,9 +137,7 @@ def question_text(z: ZypperResult) -> str:
         return (
             f"{count(len(going), 'package')} cannot stay if you install all of "
             f"these updates: {names_text(going)}. "
-            f"{'It was' if it == 'it' else 'They were'} added automatically to go "
-            f"with other software, and no other software on this computer uses "
-            f"{it} now.\n\n"
+            f"{'It' if it == 'it' else 'They'} {_why_it_is_here(going)}\n\n"
             f"To remove {it} and install the updates, press Update now. The "
             "terminal explains what to type. Or wait and be reminded later: a "
             "later update may not need anything removed. The list below shows "
@@ -151,15 +162,19 @@ def question_text(z: ZypperResult) -> str:
 
 def answering_text(z: ZypperResult) -> str:
     """The notice while the update runs and zypper asks its question."""
-    if z.still_wanted:
+    going, wanted = z.would_remove, z.still_wanted
+    if wanted:
         what = (
-            f"To keep {names_text(z.still_wanted)}, choose a solution that does "
-            f"not remove or break {_it(z.still_wanted)}."
+            f"Installing everything would remove {names_text(wanted)}. "
+            f"{_why_it_matters(wanted)}\n\n"
+            f"To keep {_it(wanted)}, choose a solution that does not remove or "
+            f"break {_it(wanted)}."
         )
-    elif z.would_remove:
+    elif going:
         what = (
-            f"To remove {names_text(z.would_remove)}, choose the solution that "
-            'begins "deinstallation of" each time.'
+            f"{names_text(going)} {_why_it_is_here(going)}\n\n"
+            f"To remove {_it(going)}, choose the solution that begins "
+            '"deinstallation of" each time.'
         )
     else:
         what = "Choose one of the numbered solutions in the terminal."
@@ -409,7 +424,7 @@ def _how_to_answer(z: ZypperResult) -> list[str]:
     if unused:
         lines += [
             "",
-            f"No other software uses {names_text(unused, None)}. To remove "
+            f"{names_text(unused, None)} {_why_it_is_here(unused)} To remove "
             f"{_it(unused)}, choose the solution that begins \"deinstallation of\" "
             f"and names {'it' if len(unused) == 1 else 'one of them'}.",
         ]

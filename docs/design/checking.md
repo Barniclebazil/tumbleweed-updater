@@ -185,9 +185,9 @@ the tickbox is off.
 The refresh cannot tell "every mirror was under the minimum" from "a server
 never answered" (both end in `Curl error (28)`, and nothing per mirror is
 printed), so on any timeout with a minimum in force each helper refreshes once
-more without it (`timed_out()`). A dead server therefore costs a second try. The
-dup's output is relayed to the terminal and not examined for this, so a failed
-dup with a minimum only prints `_SLOW_SERVERS_HINT`.
+more without it (`timed_out()`). A dead server therefore costs a second try. A
+failed dup is not run again: with a minimum in force and a timeout in its
+output, the helper prints `_SLOW_SERVERS_HINT`.
 
 The test goes direct, not through zypper's proxy: behind a mandatory proxy it
 fails, which means no minimum. `tests/conftest.py` stubs `run_speed_test` for

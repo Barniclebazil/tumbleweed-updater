@@ -119,8 +119,10 @@ they begin, and never by number, because zypper numbers them itself and the
 order changes. It gives every package name in full, since the window's list is
 hidden during an update. The first solution of the clash above ran to 31 lines,
 which pushes that explanation out of sight, so while the question is asked the
-banner keeps the one instruction that matters (`Facts.answering`,
-`wording.answering_text()`).
+banner says why the packages are there, that nothing uses them, and which
+solution to choose (`Facts.answering`, `wording.answering_text()`). The user
+asked for the reason to be repeated there, since that is where the choice is
+made.
 
 Waiting does not help when the user switched the source off, because that is
 not a failed refresh and the question is explained as usual. The notice about

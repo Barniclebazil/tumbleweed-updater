@@ -28,6 +28,7 @@ def world(monkeypatch):
         "speed_tests": 0,
         "refresh": [(0, "")],
         "dup": 0,
+        "dup_output": "Operation too slow. Less than 9 bytes/sec",
         "speed": mirrorspeed.SpeedTest({"http://a/": 10_000_000}),
     }
     monkeypatch.setattr(helper.os, "environ", dict(helper.os.environ))
@@ -47,7 +48,7 @@ def world(monkeypatch):
 
     def run_zypper(argv):
         state["calls"].append((argv, helper.os.environ.get("ZYPP_CONF")))
-        return (state["dup"], "") if "dup" in argv else state["refresh"].pop(0)
+        return (state["dup"], state["dup_output"]) if "dup" in argv else state["refresh"].pop(0)
 
     def run(argv):
         state["calls"].append((argv, helper.os.environ.get("ZYPP_CONF")))
@@ -121,4 +122,11 @@ def test_a_failed_upgrade_with_a_minimum_says_how_to_switch_it_off(monkeypatch, 
 def test_a_failed_upgrade_without_a_minimum_does_not_mention_it(monkeypatch, world):
     world["dup"] = 8
     assert _main(monkeypatch, FLAG, "-y") == 8
+    assert helper._SLOW_SERVERS_HINT not in world["headings"]
+
+
+def test_saying_no_at_a_question_brings_no_advice_about_servers(monkeypatch, world):
+    """Seen on 26/12/2026: "c" at a package clash, and then this."""
+    world["dup"], world["dup_output"] = 4, "Choose from above solutions (c): c"
+    assert _main(monkeypatch, "-y") == 4
     assert helper._SLOW_SERVERS_HINT not in world["headings"]
