@@ -64,11 +64,12 @@ def work(
 ) -> Work:
     """The update as it stands, with *option* chosen if there is a clash."""
     common = {"flatpaks": flatpaks, "firmware": firmware, "system": system}
+    # A clash that is being kept as it is holds packages back, also from an
+    # update of only the apps.
+    keeping = bool(z.keeping)
     if not system:
-        return Work(**common)
+        return Work(keeping=keeping, held=z.held if keeping else [], **common)
     if option is None:
-        # A clash that is being kept as it is holds packages back as well.
-        keeping = bool(z.keeping)
         return Work(
             z.packages,
             z.replaced,

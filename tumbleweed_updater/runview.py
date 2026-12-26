@@ -430,6 +430,9 @@ class ChoicePane(QWidget):
 
     def show_choice(self, choice: Choice, pick: Pick) -> None:
         if choice != self.choice:
+            # The box explains a card that is about to go, and only that card
+            # could close it.
+            self.stop_explaining()
             self.choice = choice
             self._why.setText(choice.why)
             for card in self.cards:

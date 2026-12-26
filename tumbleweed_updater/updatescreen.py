@@ -143,6 +143,12 @@ class UpdateScreen(QObject):
         self._offer_terminal = offer_terminal
         self.draw()
 
+    def offer_terminal(self, on: bool) -> None:
+        """A check since then may have changed whether the terminal can help."""
+        if self.mode is Mode.STOPPED and on is not self._offer_terminal:
+            self._offer_terminal = on
+            self.draw()
+
     def dismiss(self) -> None:
         """Back to the list."""
         self.mode = None
@@ -274,15 +280,14 @@ class UpdateScreen(QObject):
 
     def _left_out(self) -> frozenset[Stage]:
         """The steps that Stop dropped although the one before them finished."""
-        done = {kind.partition("-")[0] for kind in self._runner.succeeded}
-        return frozenset(
-            stage
-            for stage, kind, there in (
-                (Stage.FLATPAK, "flatpak", self.work.flatpaks),
-                (Stage.FIRMWARE, "firmware", self.work.firmware),
-            )
-            if there and kind not in done
-        )
+        # The apps for all users and the user's own are updated one after the
+        # other, so Stop can come between them.
+        wanted = {
+            Stage.FLATPAK: {f"flatpak-{f.installation}" for f in self.work.flatpaks},
+            Stage.FIRMWARE: {"firmware"} if self.work.firmware else set(),
+        }
+        done = set(self._runner.succeeded)
+        return frozenset(stage for stage, kinds in wanted.items() if kinds - done)
 
     def _state_of(self, row: Row) -> tuple[State, str]:
         r = self._runner

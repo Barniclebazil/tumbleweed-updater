@@ -132,7 +132,8 @@ The same clash is not raised again for seven days (`choices.PAUSE_DAYS`,
 are still shown, counted and installed, always with `--keep`. Without the pause, the
 question would come back with every check, since keeping a package does not settle the
 clash. The pause starts when the update has finished, ends early if the clash goes away or
-becomes another one, and "Choose again" in the banner ends it at any time.
+becomes another one, and "Choose again" in the banner ends it at any time. When the seven
+days end while the window is open, the next render shows the choice again.
 
 ## 3 Questions while the update runs
 

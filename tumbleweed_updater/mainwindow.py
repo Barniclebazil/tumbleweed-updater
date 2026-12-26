@@ -850,9 +850,13 @@ class MainWindow(QMainWindow):
         """The clash to put to the user on the update screen, if there is one.
 
         None as well for someone who prefers the terminal, where zypper asks. It
-        does not ask about every removal, though (ZypperResult.unasked)."""
-        z = self._status.zypper
-        if self._settings.load().show_terminal and not z.unasked:
+        does not ask about every removal, though (ZypperResult.unasked). And None
+        when the options typed in Settings say to install nothing: such an update
+        is only there to be read, so an answer would not be carried out."""
+        z, prefs = self._status.zypper, self._settings.load()
+        if prefs.show_terminal and not z.unasked:
+            return None
+        if installs_nothing(dup_args_from_prefs(prefs)):
             return None
         return choices.before(z, self._status.snapshots_ok)
 
@@ -1012,11 +1016,15 @@ class MainWindow(QMainWindow):
             self._terminal.setFocus()
 
     def _not_included(self, todo: Work) -> int:
-        """How many of the updates on offer *todo* leaves out."""
+        """How many of the updates on offer *todo* leaves out.
+
+        What could not be checked counts as one: there may be updates."""
         flatpaks = self._status.flatpak.count if self._include_flatpak() else 0
         there = (self._system_update_possible(), flatpaks, self._firmware_count())
         chosen = (todo.system, len(todo.flatpaks), len(todo.firmware))
-        return sum(n - m for n, m in zip(there, chosen))
+        unchecked = bool(self._status.zypper.error) or not self._status.generated
+        unknown = (unchecked and not todo.system) + self._flatpak_failed()
+        return sum(n - m for n, m in zip(there, chosen)) + unknown
 
     def _keep_what_was_chosen(self) -> None:
         """Do not ask about these packages again for a week."""
@@ -1118,7 +1126,7 @@ class MainWindow(QMainWindow):
             self._btn_terminal: in_terminal if choosing else mode is not None,
             self._btn_tomorrow: choosing,
             self._btn_week: choosing,
-            self._btn_cancel: running and not self._screen.card_stops,
+            self._btn_cancel: running and not (screen and self._screen.card_stops),
             self._btn_install: running and self._screen.confirming,
             self._btn_update: not running and not ended,
             self._btn_restart: mode is Mode.FINISHED and self._screen.offer_restart,
@@ -1191,12 +1199,14 @@ class MainWindow(QMainWindow):
         # last and may refuse (on battery), which must not lose the offer a
         # finished system update earned.
         done = self._runner.succeeded
-        if "firmware" in done and self._run_firmware_reboot:
+        # fwupdmgr also ends well if the user said no to every device.
+        flashed = "firmware" in done and self._runner.replies.get("firmware") != {"n"}
+        if flashed and self._run_firmware_reboot:
             # fwupd leaves no mark that lasts until the restart, so the app
             # keeps its own. zypper leaves one (restart.py).
             self._settings.note_restart_needed()
         wants_restart = "zypper" in done and restart.zypper_wants_restart() or (
-            "firmware" in done and self._run_firmware_reboot
+            flashed and self._run_firmware_reboot
         )
         self._run_firmware_reboot = False
         # Installed, so no longer updates a failed Flatpak check should keep.
@@ -1244,14 +1254,15 @@ class MainWindow(QMainWindow):
         """Take what an update has installed off the list, which is on show
         again before the next check is back if the user presses Done."""
         runner, z = self._runner, self._checked
-        if not runner.for_the_window or runner.skipped:
+        if not runner.for_the_window:
             return  # it is not certain what was installed
+        left = [p for p in self._screen.work.packages if p.name in runner.skipped]
         if self._status.zypper.keeping:
-            installed = {p.name for p in z.kept or ()}
+            installed = {p.name for p in z.kept or ()}.difference(runner.skipped)
             settled = [p for p in z.settled if p.name not in installed]
-            self._checked = replace(z, settled=settled, kept=[], kept_download=0)
+            self._checked = replace(z, settled=settled, kept=left, kept_download=0)
         else:
-            self._checked = ZypperResult(failed_repos=z.failed_repos)
+            self._checked = ZypperResult(packages=left, failed_repos=z.failed_repos)
         self._status.zypper = self._without_what_is_kept()
 
     def _end_on_screen(self, ok: bool, message: str, wants_restart: bool) -> None:
@@ -1259,8 +1270,11 @@ class MainWindow(QMainWindow):
         screen, runner = self._screen, self._runner
         if screen.mode is not Mode.RUNNING:
             return
-        if self._terminal_shown and not runner.for_the_window:
-            # An update for the terminal, seen there: the log, under the list.
+        if not runner.for_the_window:
+            # Answered in the terminal, so only the log can tell what came of it.
+            # It goes under the list, also if the user had hidden it meanwhile.
+            self._opened_for_a_question = False
+            self._terminal_box.show()
             screen.dismiss()
         elif ok:
             offer = wants_restart and self._settings.load().reboot_action == "offer"
@@ -1273,9 +1287,21 @@ class MainWindow(QMainWindow):
             if not runner.changed:
                 self._render()  # nothing has, so the choice is still the one
         else:
-            nothing = runner.installed_nothing or runner.nothing_installed
-            screen.stop(message, offer_terminal=nothing)
+            screen.stop(message, offer_terminal=self._terminal_is_another_way())
             self._attention()
+
+    def _terminal_is_another_way(self) -> bool:
+        """Whether an update that ended early could be made in the terminal.
+
+        Not when zypper would remove a program there without asking about it, nor
+        while something is being kept, which only an update for the window does."""
+        runner, there = self._runner, self._system_update_possible()
+        if not (runner.installed_nothing or runner.nothing_installed):
+            return False
+        if not self._screen.work.system:
+            return True
+        kept = self._checked.unasked or self._status.zypper.keeping
+        return there and self._chk_system.isChecked() and not kept
 
     def _attention(self) -> None:
         """Mark the window in the task manager if the user is elsewhere."""
@@ -1309,6 +1335,9 @@ class MainWindow(QMainWindow):
         return self._status.firmware.count
 
     def _render(self) -> None:
+        if self._status.zypper.keeping and not self._in_run:
+            # The week may have ended since the check.
+            self._status.zypper = self._without_what_is_kept()
         z = self._status.zypper
         f = self._status.flatpak
         fp_count = f.count if self._include_flatpak() else 0
@@ -1376,6 +1405,7 @@ class MainWindow(QMainWindow):
         deferral = self._deferral()
         state, headline = self._summary(deferral)
         self._offer_the_choice(deferral)
+        self._screen.offer_terminal(self._terminal_is_another_way())
         self._render_banner(deferral)
         self._empty_text.setText(self._empty_list_text(z, deferral))
 

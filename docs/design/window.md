@@ -67,7 +67,10 @@ that explains what it does, and that the terminal can be shown at any time.
    to confirm" off, zypper's "Continue?" is the Confirm step, with an Install button.
 3. FINISHED: what was installed and what was left out. It stays until Done, until the next
    check that has news, or as "Clear the update log" in Settings says.
-4. STOPPED: how far the update got.
+4. STOPPED: how far the update got. "Update in the terminal…" is offered if nothing was
+   installed and the updates can still be started. It is left out while packages are being
+   kept, and when zypper would remove a program there without asking (`unasked`).
+   Each render decides this again (`_terminal_is_another_way()`), since a check follows.
 
 With no state (`UpdateScreen.mode` is None) the window shows the list of updates.
 
@@ -80,21 +83,27 @@ update had before the screen existed, and the user answers zypper there. It is u
 1. the user presses "Choose in the terminal…", or has "Show the terminal while updating"
    on in Settings;
 2. the check could not work out what the answers to a clash come to;
-3. a typed option such as `--dry-run` means that nothing is installed.
+3. a typed option such as `--dry-run` means that nothing is installed. The choice is not
+   shown then either, because the answer would not be carried out.
 
 In an update for the screen, "Show terminal" shows the same update in the terminal, and
 nothing else changes. With packages being kept, the update is always for the screen,
 because only `run-update --keep` holds them back.
 
-After an update that was followed in the terminal, the log stays under the list until
-Clear log. The choice waits for that, since there is no room for both. Until then the
+An update for the terminal ends with its log under the list, also if the user had hidden
+the terminal meanwhile. The user answered zypper there, so the window cannot tell what was
+installed. The log stays until Clear log. The choice waits for that, since there is no room for both. Until then the
 banner gives the reason for it, and Update now opens it (`Facts.why_choose`).
 
 ### 3.3 After an update
 
 The check that follows an update takes about half a minute. A list from before the update
 would be wrong for that long if the user pressed Done, so
-`_forget_what_is_installed()` empties it, unless a package was skipped.
+`_forget_what_is_installed()` empties it, except for packages that were skipped.
+
+The headline says "Your system is up to date" only if nothing was left out. Packages that
+are held back count as left out, and so does a part that could not be checked
+(`_not_included()`) or that Stop dropped (`UpdateScreen._left_out()`).
 
 The finished screen carries the restart offer. The dialog appears instead when the window
 is hidden, or when Settings clears the log as soon as the update finishes.

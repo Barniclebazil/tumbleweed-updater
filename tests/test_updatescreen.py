@@ -5,6 +5,7 @@ prints, so the real runner, terminal and window work together."""
 
 import os
 import shlex
+from dataclasses import replace
 from datetime import date, timedelta
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -43,6 +44,15 @@ CLASH = ZypperResult(
 )
 PLAIN = ZypperResult(packages=[LIB, TOOL], download_size=19_073_934)
 GIMP = FlatpakRef("org.gimp.GIMP", "3.0.6", "stable", "flathub", "system")
+MINE = FlatpakRef("org.kde.kate", "26.08", "stable", "flathub", "user")
+# zypper would remove prog without asking (ZypperResult.unasked).
+UNASKED = ZypperResult(
+    needs_decision=True,
+    settled=[GONE, LIB, TOOL],
+    still_wanted=["prog"],
+    unasked=True,
+    kept=[TOOL],
+)
 
 # zypper takes "#2" for its second answer, "no" (questions.by_number).
 ASKS = (
@@ -616,6 +626,143 @@ def test_nothing_turns_while_nothing_happens(desk):
     assert _wait(lambda: frames.isActive())
     w._btn_terminal.click()
     assert not frames.isActive()
+
+
+# -- found in review ---------------------------------------------------------- #
+
+
+def test_the_terminal_is_no_way_round_what_is_kept(desk):
+    """zypper would remove the program there, without a question."""
+    w = desk.open(UNASKED, script="exit 1\n", dup_non_interactive=True)
+    assert w._screen.pick is Pick.KEEP
+    w._btn_update.click()
+    desk.to_the_end()
+    assert w._screen.mode is Mode.STOPPED
+    assert w._screen.view.stopped.button.isHidden()
+    desk.check_found(UNASKED)
+    assert w._screen.view.stopped.button.isHidden()
+
+
+def test_nor_is_it_during_the_week_of_keeping(desk):
+    desk.store.set_keeping(["prog"], date.today() + timedelta(days=3))
+    w = desk.open(script="exit 1\n", dup_non_interactive=True)
+    w._btn_update.click()
+    desk.to_the_end()
+    assert w._screen.mode is Mode.STOPPED
+    assert w._screen.view.stopped.button.isHidden()
+
+
+def test_the_terminal_is_not_offered_when_nothing_is_left_to_update(desk):
+    w = desk.open(PLAIN, script="exit 1\n", flatpaks=[GIMP])
+    w._btn_update.click()
+    desk.to_the_end()
+    assert w._screen.view.stopped.button.isVisible()
+    desk.check_found(ZypperResult(error="no answer"))
+    assert w._screen.mode is Mode.STOPPED
+    assert w._screen.view.stopped.button.isHidden()
+
+
+def test_a_new_choice_closes_what_explained_the_old_one(desk):
+    w = desk.open()
+    box = w._screen.view.explainer
+    w._screen.view.choice.cards[0].info.click()
+    assert box.isVisible()
+    desk.check_found(replace(CLASH, settled_download=20_000_000))
+    assert w._screen.mode is Mode.CHOICE and not box.isVisible()
+
+
+def test_an_update_answered_in_the_terminal_ends_with_its_log(desk):
+    """Also if the user hid it. The screen cannot tell what was installed."""
+    w = desk.open()
+    w._btn_terminal.click()
+    assert _wait(lambda: w._runner.question)
+    w._btn_terminal.click()
+    assert not w._terminal_shown
+    w._runner._session.write(b"y\n")
+    desk.to_the_end()
+    assert w._runner.succeeded == {"zypper"}
+    assert w._screen.mode is None and w._terminal_shown
+    assert desk.headline != wording.UP_TO_DATE
+
+
+def test_stop_between_two_kinds_of_flatpak_leaves_one_out(desk):
+    (desk.tmp / "flatpak").write_text("#!/bin/sh\nexit 0\n")
+    (desk.tmp / "flatpak").chmod(0o755)
+    w = desk.open(PLAIN, script=START + INSTALL, flatpaks=[GIMP, MINE], dup_non_interactive=True)
+    w._btn_update.click()
+    desk.to_the_end()
+    assert w._screen.mode is Mode.FINISHED and desk.headline == wording.UP_TO_DATE
+    w._runner.succeeded.discard("flatpak-user")
+    w._screen.draw()
+    assert desk.headline == "The updates you chose are installed"
+    assert w._screen._steps()[-1].mark is Mark.WAITING
+
+
+@pytest.mark.parametrize(
+    "z", [ZypperResult(needs_decision=True, settled=[GONE, LIB], kept=[]), ZypperResult(error="x")]
+)
+def test_only_the_apps_were_updated(desk, z):
+    """Packages are held back, or could not be checked: not "up to date"."""
+    w = desk.open(z, flatpaks=[GIMP], dup_non_interactive=True)
+    if z.needs_decision:
+        w._screen.view.choice.cards[1].radio.click()
+    w._btn_update.click()
+    desk.to_the_end()
+    assert ["--flatpak" in c for c in desk.commands()] == [True]
+    assert w._screen.mode is Mode.FINISHED
+    assert desk.headline == "The updates you chose are installed"
+    assert w._subline.text().startswith("1 app was installed.")
+
+
+def test_done_after_a_skipped_package_does_not_ask_again(desk):
+    w = desk.open(script=FAILS, dup_non_interactive=True)
+    w._btn_update.click()
+    assert _wait(lambda: w._screen.view.question.isVisible())
+    _button(w, "Skip this package").click()
+    desk.to_the_end()
+    assert w._runner.skipped == ["lib"]
+    w._btn_done.click()
+    # prog is gone, so there is nothing to choose. Only lib is left.
+    assert w._privileged.check_running and w._screen.mode is None
+    assert desk.headline == wording.updates_available(1)
+
+
+def test_a_trial_run_typed_in_settings_answers_nothing(desk):
+    w = desk.open(zypper_dup_args="--dry-run")
+    assert w._screen.mode is None
+    w._btn_update.click()
+    assert w._terminal_shown and _wait(lambda: w._runner.question)
+    w._runner._session.write(b"y\n")
+    desk.to_the_end()
+    assert desk.store.keeping() is None
+
+
+def test_the_week_can_end_while_the_window_is_open(desk):
+    desk.store.set_keeping(["prog"], date.today() + timedelta(days=1))
+    w = desk.open()
+    assert w._screen.mode is None
+    desk.store.set_keeping(["prog"], date.today())
+    w._render()
+    assert w._screen.mode is Mode.CHOICE and not w._status.zypper.keeping
+
+
+def test_no_restart_for_firmware_the_user_declined(desk):
+    w = desk.open(ZypperResult())
+    w._runner.succeeded = {"firmware"}
+    w._runner.replies = {"firmware": {"n"}}
+    w._run_firmware_reboot = True
+    w._on_run_finished(True, "Done.")
+    assert not desk.store.restart_needed() and not desk.asked
+
+
+def test_stop_is_there_when_the_terminal_covers_the_question(desk):
+    w = desk.open(script=FAILS, dup_non_interactive=True)
+    w._btn_update.click()
+    assert _wait(lambda: w._screen.card_stops)
+    # The question has a button that stops the update.
+    assert "_btn_cancel" not in desk.buttons()
+    w._btn_terminal.click()
+    assert "_btn_cancel" in desk.buttons()
 
 
 def test_a_window_in_the_background_keeps_its_accent():

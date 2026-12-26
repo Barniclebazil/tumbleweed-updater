@@ -311,11 +311,12 @@ The offer goes by the steps that finished, from `UpdateRunner.succeeded`
 (`Step.kind`), not by the run as a whole, so a firmware refusal on battery at
 the end keeps the offer a finished system update earned. For firmware it uses
 `_run_firmware_reboot`, taken from the list when the run started;
-`needs-shutdown` counts as `needs-reboot`. Accepted: if fwupdmgr installed
-nothing (the user answered "n", or exit 2) the offer still appears, and it is
-not yet measured whether `get-updates` keeps listing a device whose new firmware
-waits for the restart. A failed firmware check keeps the list an earlier one
-found.
+`needs-shutdown` counts as `needs-reboot`. There is no offer if every firmware
+question was answered with "n" on the update screen (`UpdateRunner.replies`).
+Accepted: after an "n" typed in the terminal, or exit 2, fwupdmgr installed
+nothing and the offer still appears. It is not yet measured whether
+`get-updates` keeps listing a device whose new firmware waits for the restart.
+A failed firmware check keeps the list an earlier one found.
 
 ## 8 Terminal and saved logs
 
