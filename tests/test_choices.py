@@ -125,6 +125,16 @@ def test_no_pause_when_keeping_no_longer_works():
     assert apply_pause(_clash(kept=None), ["prog", "helper"]).needs_decision
 
 
+def test_the_helper_is_told_the_names_that_were_shown():
+    options = choices.helper_options
+    z = _clash(supplier_changes=["codec"])
+    assert options(z, Pick.EVERYTHING) == ["--remove=prog,helper", "--switch=codec"]
+    assert options(z, Pick.KEEP) == ["--keep=prog,helper,codec"]
+    assert options(z, None) == []
+    # An ordinary update while something is being kept has to keep it too.
+    assert options(apply_pause(_clash(), ["prog", "helper"]), None) == ["--keep=prog,helper"]
+
+
 SAFE = {
     Kind.KEY: "#1",
     Kind.UNVERIFIED: "#2",

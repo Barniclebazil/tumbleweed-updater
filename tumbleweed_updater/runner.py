@@ -103,6 +103,11 @@ class Step:
     can_stop: bool = True
 
 
+def installs_nothing(dup_args: list[str]) -> bool:
+    """Whether these options, typed in Settings, stop short of installing."""
+    return _downloads_only(dup_args) or "--dry-run" in dup_args
+
+
 def _downloads_only(args: list[str]) -> bool:
     """Whether zypper dup *args* ask for "--download only", either spelling."""
     for n, token in enumerate(args):
@@ -410,7 +415,7 @@ class UpdateRunner(QObject):
         self._steps = len(steps)
         # zypper options typed in Settings that stop short of installing.
         self._installs_nothing = any(
-            step.kind == "zypper" and (step.download_only or "--dry-run" in step.argv)
+            step.kind == "zypper" and installs_nothing(step.argv)
             for step in steps
         )
         self._cancelling = False
@@ -703,7 +708,7 @@ class UpdateRunner(QObject):
             record = f"“{step.label}” was not started (exit {code})."
             reason = (
                 "The updates have changed since the list was made, so nothing was "
-                "installed. The app is making a new list."
+                "installed. Look at the new list, then press Update now again."
             )
         elif code < 0 or self.was_stopped or code in _STOPPED_EXITS:
             record = f"“{step.label}” was stopped" + (
@@ -712,6 +717,11 @@ class UpdateRunner(QObject):
             if self._window and self.installed_nothing:
                 self.nothing_installed = True
                 reason = f"{step.what} was stopped before it installed anything."
+            elif self._window:
+                reason = (
+                    f"{step.what} was stopped, and the list shows how far it got. "
+                    "To install the rest, press Done and then Update now."
+                )
             else:
                 reason = (
                     f"{step.what} was stopped. The terminal shows how far it got. "

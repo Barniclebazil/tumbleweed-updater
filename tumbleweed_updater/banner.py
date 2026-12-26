@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from enum import Enum, auto
 
-from . import wording
+from . import choices, wording
 from .settings import DEFER_QUESTION, DEFER_SOURCES
 from .sources import ZypperResult
 
@@ -34,6 +34,7 @@ class Do(Enum):
     WAIT_FOR_LOCK = auto()
     SWITCH_SOURCE_ON = auto()
     RESTART = auto()
+    CHOOSE = auto()  # show the choice about packages that are being kept
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,14 @@ class Facts:
     run_declined: bool = False
     # An update is running that asks the user zypper's question.
     answering: bool = False
+    # The question is shown below the banner, with buttons of its own.
+    choosing: bool = False
+    # Why there is a question, when the window can put it itself but shows the
+    # list instead: Update now then leads to the answers.
+    why_choose: str = ""
+    # The last day on which nothing is asked about the packages in
+    # zypper.keeping.
+    keeping_until: date | None = None
     check_failure: str | None = None
     check_failure_detail: str = ""
     # (alias, name) of sources an older version of the app switched off.
@@ -131,7 +140,7 @@ def decide(f: Facts) -> Banner | None:
         details.append(f.check_failure_detail)
 
     stuck = is_stuck(z)
-    if z.needs_decision and not z.count and not stuck:
+    if z.needs_decision and not z.count and not stuck and not f.choosing:
         if f.answering:
             # The terminal's own explanation scrolls away under zypper's
             # solutions, some of which run to 30 lines. This stays in sight.
@@ -140,6 +149,10 @@ def decide(f: Facts) -> Banner | None:
             # One line and no buttons, like a source put off: the choice has
             # been made, and the update button is still the way in.
             parts.append(wording.DEFERRED_QUESTION)
+        elif f.why_choose:
+            parts.append(f"{f.why_choose} {wording.UPDATE_TO_CHOOSE}")
+            put_off = DEFER_QUESTION
+            button, action = wording.UPDATE_BUTTON, Do.UPDATE
         else:
             parts.append(wording.question_text(z))
             put_off = DEFER_QUESTION
@@ -148,6 +161,10 @@ def decide(f: Facts) -> Banner | None:
                 # would take something that is in use: the advice then is to
                 # wait, and the other button is still there.
                 button, action = wording.UPDATE_BUTTON, Do.UPDATE
+
+    if z.keeping and f.keeping_until is not None:
+        parts.append(choices.keeping_text(z, wording.day(f.keeping_until)))
+        button, action = choices.CHOOSE_AGAIN, Do.CHOOSE
 
     if stuck:
         # sources.py sees only the solver giving up and cannot tell a source

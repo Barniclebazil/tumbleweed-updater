@@ -11,6 +11,7 @@ from PySide6.QtCore import QFileSystemWatcher, QProcess, Qt, QTimer, QUrl, Signa
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QStackedWidget,
     QToolButton,
@@ -28,7 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import APP_NAME, __version__, dialogs, restart, updatelist, wording
+from . import APP_NAME, __version__, choices, dialogs, restart, updatelist, wording
 from .banner import Banner, Do, Facts, decide, question_put_off
 from .bannerbox import BannerBox
 from .cleanupdialog import CleanUpDialog
@@ -37,23 +39,27 @@ from .konsole import watched_paths as konsole_paths
 from .privileged import is_plain, session_is_active
 from .repos import list_repos
 from .runlog import RunLog, log_dir
-from .runner import UpdateRunner
+from .runner import UpdateRunner, installs_nothing
+from .runscreen import Mode, Work, work
+from .runview import done_colour
 from .settings import (
     DEFER_QUESTION,
     DEFER_SOURCES,
     SettingsStore,
     appearance_from_prefs,
+    asks_nothing,
     dup_args_from_prefs,
     interactive_dup_args,
     solver_args_from_prefs,
 )
 from .settingsdialog import SettingsDialog
 from .snapshotsdialog import SnapshotsDialog
-from .sources import UpdateStatus, human_bytes
+from .sources import UpdateStatus, ZypperResult, human_bytes
 from .statusfile import read as read_status
 from .termthemes import KONSOLE, Appearance
 from .terminal import TerminalWidget
 from .tray import TrayState
+from .updatescreen import UpdateScreen
 from .workers import FirmwareChecker, FlatpakChecker, LockWaiter, UnneededFinder
 
 # The mark beside the headline, in pixels: about the height of the headline and
@@ -64,6 +70,34 @@ _MARK_SIZE = 36
 # long enough to cover the check this window started itself, whose status file
 # arrives a minute or so later, and far shorter than any check interval.
 _EXTRAS_FRESH_FOR = 300  # seconds
+
+
+class _Note(QLabel):
+    """One line that takes the room there is: cut short with an ellipsis, and
+    left out where only a word or two of it would fit."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._whole = ""
+        self.setTextFormat(Qt.PlainText)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+
+    def say(self, text: str) -> None:
+        self._whole = text
+        self.setToolTip(text)
+        self._fit()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self) -> None:
+        metrics, room = self.fontMetrics(), self.width()
+        needed = metrics.horizontalAdvance(self._whole)
+        if room < min(needed, metrics.averageCharWidth() * 20):
+            self.setText("")
+        else:
+            self.setText(metrics.elidedText(self._whole, Qt.ElideRight, room))
 
 
 class MainWindow(QMainWindow):
@@ -101,12 +135,29 @@ class MainWindow(QMainWindow):
         self._run_declined = False
         # The update that is running asks zypper's question (banner.Facts).
         self._answering = False
+        # What the last check found, before choices.apply_pause().
+        self._checked = self._status.zypper
+        # The user has asked to see the choice although it was put off.
+        self._choose_now = False
+        # An update is running, or about to.
+        self._in_run = False
+        # The packages to stop asking about once this update has worked.
+        self._to_keep: list[str] = []
+        # The check that follows an update by itself has not come back yet, and
+        # the list it made, which is no news for the finished screen.
+        self._rechecking = False
+        self._finished_with = ""
+        # The headline and the line under it when the screen has none.
+        self._plain_headline = ("", "")
 
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(window_icon(self._settings.load().icon_style))
         self.resize(760, 620)
 
         self._mark_state = TrayState.IDLE
+        self._terminal = self._build_terminal()
+        self._runner = UpdateRunner(self._terminal, self)
+        self._screen = UpdateScreen(self._runner, self)
         self._build_ui()
         self._refresh_marks()
 
@@ -143,19 +194,34 @@ class MainWindow(QMainWindow):
         self._lock_waiter = LockWaiter(self)
         self._lock_waiter.finished.connect(self._on_lock_wait_done)
 
-        self._runner = UpdateRunner(self._terminal, self)
         # The row under the buttons names each step and how far it has got,
         # so the step names no longer go to the status bar as well.
         self._runner.progressChanged.connect(self._on_run_progress)
         self._runner.finished.connect(self._on_run_finished)
         self._runner.stepStarted.connect(self._on_step_started)
         self._terminal.clearRequested.connect(self._reset_log_view)
+        self._opened_for_a_question = False
+        self._screen.changed.connect(self._follow_screen)
+        self._screen.needsTerminal.connect(self._on_terminal_needed)
+        self._screen.view.updateInTerminal.connect(
+            lambda: self._start_update(in_terminal=True)
+        )
 
         self._privileged.checkFinished.connect(self._on_check_finished)
 
         self._render()
 
     # -- construction ---------------------------------------------------- #
+
+    def _build_terminal(self) -> TerminalWidget:
+        self._appearance = a = appearance_from_prefs(self._settings.load())
+        return TerminalWidget(
+            font_family=a.font_family,
+            font_size=a.font_size,
+            bg=a.bg,
+            fg=a.fg,
+            colours=a.colours,
+        )
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -271,8 +337,9 @@ class MainWindow(QMainWindow):
         self._tree.itemChanged.connect(self._on_tree_item_changed)
         self._splitter.addWidget(top)
 
-        self._appearance = appearance_from_prefs(self._settings.load())
-        a = self._appearance
+        # The update screen takes the place of the list (_arrange()).
+        self._splitter.addWidget(self._screen.view)
+        self._screen.view.hide()
 
         self._terminal_box = QWidget()
         tb_l = QVBoxLayout(self._terminal_box)
@@ -283,18 +350,11 @@ class MainWindow(QMainWindow):
                 "terminal below."
             )
         )
-        self._terminal = TerminalWidget(
-            font_family=a.font_family,
-            font_size=a.font_size,
-            bg=a.bg,
-            fg=a.fg,
-            colours=a.colours,
-        )
         tb_l.addWidget(self._terminal, 1)
         self._splitter.addWidget(self._terminal_box)
         self._terminal_box.hide()
-        self._splitter.setStretchFactor(0, 3)
-        self._splitter.setStretchFactor(1, 4)
+        for place, stretch in enumerate((3, 3, 4)):
+            self._splitter.setStretchFactor(place, stretch)
 
         buttons = QHBoxLayout()
         self._btn_check = QPushButton("Check now")
@@ -303,6 +363,9 @@ class MainWindow(QMainWindow):
         self._btn_hide_log.setToolTip("Clear the update log and hide the terminal.")
         self._btn_hide_log.clicked.connect(self._reset_log_view)
         self._btn_hide_log.hide()
+        self._btn_terminal = QPushButton()
+        self._btn_terminal.setIcon(QIcon.fromTheme("utilities-terminal"))
+        self._btn_terminal.clicked.connect(self._on_terminal_button)
         self._progress = QProgressBar()
         self._progress.setRange(0, 0)
         self._progress.setMaximumWidth(140)
@@ -315,22 +378,41 @@ class MainWindow(QMainWindow):
         self._btn_cancel = QPushButton("Stop update")
         self._btn_cancel.clicked.connect(self._runner_cancel)
         self._btn_cancel.hide()
+        # The update screen's own buttons; _arrange() shows the ones that apply.
+        self._btn_tomorrow = QPushButton("Remind me tomorrow")
+        self._btn_tomorrow.clicked.connect(lambda: self._put_off(1, DEFER_QUESTION))
+        self._btn_week = QPushButton("Remind me in a week")
+        self._btn_week.clicked.connect(lambda: self._put_off(7, DEFER_QUESTION))
+        self._btn_install = QPushButton("Install")
+        self._btn_install.clicked.connect(self._screen.confirm)
+        self._btn_restart = QPushButton(wording.RESTART_BUTTON)
+        self._btn_restart.clicked.connect(self._offer_restart)
+        self._btn_done = QPushButton("Done")
+        self._btn_done.clicked.connect(self._reset_log_view)
         buttons.addWidget(self._btn_check)
         buttons.addWidget(self._btn_hide_log)
+        buttons.addWidget(self._btn_terminal)
         buttons.addWidget(self._progress)
         # Short-lived messages ("Update check complete.") that used to go to a
         # status bar along the bottom, which was a whole strip of window for a
         # line that is gone in eight seconds.
-        self._note = QLabel()
+        self._note = _Note()
         self._note.setStyleSheet("color: palette(placeholder-text);")
         self._note_timer = QTimer(self)
         self._note_timer.setSingleShot(True)
         self._note_timer.setInterval(8000)
-        self._note_timer.timeout.connect(self._note.clear)
-        buttons.addWidget(self._note)
-        buttons.addStretch(1)
-        buttons.addWidget(self._btn_cancel)
-        buttons.addWidget(self._btn_update)
+        self._note_timer.timeout.connect(lambda: self._note.say(""))
+        buttons.addWidget(self._note, 1)
+        for button in (
+            self._btn_tomorrow,
+            self._btn_week,
+            self._btn_cancel,
+            self._btn_install,
+            self._btn_update,
+            self._btn_restart,
+            self._btn_done,
+        ):
+            buttons.addWidget(button)
         outer.addLayout(buttons)
 
         # How far an update has got: a line of text above a full-width bar,
@@ -353,6 +435,9 @@ class MainWindow(QMainWindow):
 
         self.setCentralWidget(central)
 
+        # Only while the update screen has taken the place of the button.
+        self._check_act = QAction("Check now", self)
+        self._check_act.triggered.connect(self._on_check_clicked)
         settings_act = QAction("Settings…", self)
         settings_act.triggered.connect(self.open_settings)
         snapshots_act = QAction("Snapshots…", self)
@@ -375,6 +460,7 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Alt+M"), self, activated=self._menu_btn.showMenu)
         # What you do first, then how the app behaves, then about and quit,
         # the order KDE apps use.
+        menu.addAction(self._check_act)
         menu.addAction(snapshots_act)
         menu.addAction(cleanup_act)
         menu.addAction(logs_act)
@@ -414,14 +500,15 @@ class MainWindow(QMainWindow):
             # what a scheduled check colliding with our own upgrade used to do.
             # generated is deliberately not touched: "Last checked" belongs to
             # the check that produced the list, not to the one that failed.
-            self._status.zypper = replace(
-                self._status.zypper,
-                error=status.zypper.error,
-                locked=True,
+            self._checked = replace(
+                self._checked, error=status.zypper.error, locked=True
             )
         else:
-            self._status.zypper = status.zypper
+            self._checked = status.zypper
             self._status.generated = status.generated
+            if same_options:
+                self._forget_what_is_kept_if_settled()
+        self._status.zypper = self._without_what_is_kept()
         self._status.snapshots_ok = status.snapshots_ok
         # After the merge, not before, and from the result the window is about
         # to show. _render() reads these dates back out to decide how much of a
@@ -433,9 +520,31 @@ class MainWindow(QMainWindow):
         self._settings.note_unreachable_sources(
             [alias for alias, _name in self._status.zypper.failed_repos]
         )
+        if self._rechecking:
+            self._finished_with = status.generated
+        elif self._screen.mode is Mode.FINISHED and (
+            status.generated != self._finished_with
+            and (self._visible_total() or self._status.zypper.needs_decision)
+        ):
+            # A later check, the scheduled one say, has news.
+            self._reset_log_view()
         self._render()
         self._recheck_with_own_options(status)
         self._report_count()
+
+    def _without_what_is_kept(self):
+        """What the check found, as it is shown while packages are being kept."""
+        kept = self._settings.keeping()
+        return choices.apply_pause(self._checked, kept[0] if kept else [])
+
+    def _forget_what_is_kept_if_settled(self) -> None:
+        """The clash has gone or become another one, so the next is a new
+        question. A check that could not work one out has learnt nothing."""
+        kept, z = self._settings.keeping(), self._checked
+        if kept is None or z.error or (z.needs_decision and not z.settled):
+            return
+        if not z.needs_decision or set(z.at_stake) != set(kept[0]):
+            self._settings.set_keeping([])
 
     def _recheck_with_own_options(self, status: UpdateStatus) -> None:
         """Check again if the list was worked out with other options than ours.
@@ -493,7 +602,11 @@ class MainWindow(QMainWindow):
 
     def trigger_update(self) -> None:
         self.show_and_raise()
-        self._on_update_clicked()
+        if self._question() is not None and not self._busy_with_the_package_system():
+            # From the tray, so nobody has seen what is selected.
+            self._show_the_choice()
+        else:
+            self._on_update_clicked()
 
     @property
     def runner_active(self) -> bool:
@@ -524,6 +637,8 @@ class MainWindow(QMainWindow):
 
     def _on_check_clicked(self) -> None:
         # No argument, because this is connected to QPushButton.clicked.
+        if self._screen.mode is Mode.FINISHED:
+            self._reset_log_view()
         self._start_check(clear_deferral=True)
 
     def _start_check(self, clear_deferral: bool) -> None:
@@ -650,6 +765,7 @@ class MainWindow(QMainWindow):
             self.apply_zypper_status(status)
         else:
             self._render()
+        self._rechecking = False
 
     def _on_flatpak_result(self, result) -> None:
         if result.failed:
@@ -723,14 +839,55 @@ class MainWindow(QMainWindow):
         """
         day = date.today() + timedelta(days=days)
         self._settings.set_deferred_until(day, reason)
+        self._choose_now = False
         self._statusbar(f"Reminder set for {wording.day(day)}.")
         self._render()
         # So the app knows a deferral is in force, and the first count after it
         # is a reminder.
         self._report_count()
 
+    def _question(self) -> choices.Choice | None:
+        """The clash to put to the user on the update screen, if there is one.
+
+        None as well for someone who prefers the terminal, where zypper asks. It
+        does not ask about every removal, though (ZypperResult.unasked)."""
+        z = self._status.zypper
+        if self._settings.load().show_terminal and not z.unasked:
+            return None
+        return choices.before(z, self._status.snapshots_ok)
+
+    def _show_the_choice(self) -> None:
+        """Although it was put off, or a finished update is still on show."""
+        if self._screen.mode is not Mode.CHOICE:
+            self._reset_log_view()
+        self._choose_now = True
+        self._render()
+
     def _on_update_clicked(self) -> None:
+        """Start the update, or show the choice that comes first."""
+        option = self._screen.option
+        if option is None and self._chk_system.isChecked() and self._question():
+            if self._busy_with_the_package_system():
+                self._statusbar(self._busy_reason())
+            else:
+                self._show_the_choice()
+            return
+        self._start_update(option)
+
+    def _keep_and_wait(self, option: choices.Option | None) -> bool:
+        """Whether keeping the packages at stake leaves no package to update."""
+        kept = self._status.zypper.kept
+        return option is not None and option.pick is choices.Pick.KEEP and not kept
+
+    def _start_update(
+        self, option: choices.Option | None = None, *, in_terminal: bool = False
+    ) -> None:
         """Start an update run.
+
+        *option* is the user's answer to a clash. *in_terminal* leaves the clash
+        to zypper's own question, as does an update for which the check could
+        not work out the answers. Otherwise the run is for the update screen:
+        the helper then does what is shown there, or nothing.
 
         A software source that could not be reached needs nothing from the user
         here and asks nothing: helper/run-update refreshes first and then runs
@@ -751,9 +908,25 @@ class MainWindow(QMainWindow):
             return
         prefs = self._settings.load()
         do_zypper = self._chk_system.isChecked() and self._system_update_possible()
+        self._to_keep = []
+        if option is not None and option.pick is choices.Pick.KEEP:
+            self._to_keep = self._status.zypper.at_stake
+            if self._keep_and_wait(option):
+                do_zypper = False
+                self._keep_what_was_chosen()
+        dup_args = dup_args_from_prefs(prefs)
+        # What the check found, whatever is being kept: only a run for the
+        # window can keep it.
+        z = self._checked if in_terminal else self._status.zypper
         # The check stopped at a question from the solver. This run is where
         # the user answers it, so it must be allowed to ask.
-        ask = do_zypper and self._status.zypper.needs_decision
+        ask = do_zypper and z.needs_decision and option is None
+        for_window = not (
+            in_terminal
+            or ask
+            or installs_nothing(dup_args)
+            or (prefs.show_terminal and option is None and not z.keeping)
+        )
         flatpak_refs = self._status.flatpak.refs if prefs.include_flatpak else []
         do_fp_sys = self._chk_flatpak.isChecked() and any(
             r.installation == "system" for r in flatpak_refs
@@ -763,11 +936,14 @@ class MainWindow(QMainWindow):
         )
         do_fw = self._chk_firmware.isChecked() and self._firmware_count() > 0
         if not (do_zypper or do_fp_sys or do_fp_user or do_fw):
+            self._render()
             return
 
-        dup_args = dup_args_from_prefs(prefs)
-        if ask:
+        agree = asks_nothing(dup_args)
+        if ask or for_window:
             dup_args = interactive_dup_args(dup_args)
+        # Any number will do that no earlier update had.
+        window = str(time.time_ns()) if for_window else ""
 
         introduction = wording.introduction(
             system=do_zypper,
@@ -775,7 +951,10 @@ class MainWindow(QMainWindow):
             flatpak_user=do_fp_user,
             firmware=do_fw,
             snapshots_ok=self._status.snapshots_ok,
-            question=self._status.zypper if ask else None,
+            question=z if ask else None,
+            choice=(
+                f"{option.title} ({wording.names_text(z.at_stake)})" if option else ""
+            ),
             no_confirm=prefs.dup_non_interactive,
             vendor_change=prefs.dup_allow_vendor_change,
             wait_for_slow_servers=not prefs.skip_slow_mirrors,
@@ -795,10 +974,10 @@ class MainWindow(QMainWindow):
             do_flatpak_user=do_fp_user,
             flatpak_yes=prefs.dup_non_interactive,
             do_firmware=do_fw,
+            window=window,
+            answer=choices.helper_options(z, option.pick if option else None),
         )
         self._run_firmware_reboot = do_fw and self._status.firmware.needs_reboot
-        self._terminal_box.show()
-        self._update_log_controls()
         # Emptied here, not by the runner: the introduction has to survive.
         self._terminal.reset()
         self._terminal.log = RunLog.start()
@@ -807,13 +986,170 @@ class MainWindow(QMainWindow):
         # pointed at is about to be reset anyway.
         self._run_failure = None
         self._answering = ask
+        self._choose_now = False
+        todo = work(
+            z,
+            option,
+            system=do_zypper,
+            confirm=for_window and not agree,
+            flatpaks=[
+                r
+                for r in flatpak_refs
+                if (do_fp_sys if r.installation == "system" else do_fp_user)
+            ],
+            firmware=self._status.firmware.updates if do_fw else [],
+        )
+        self._terminal_box.setVisible(not for_window or prefs.show_terminal)
         self._set_running(True)
         self.stateChanged.emit(TrayState.INSTALLING, "Installing updates…")
-        self._runner.start(steps)
+        self._runner.start(steps, window=window, agree=agree, packages=todo.packages)
+        if self._runner.is_running:
+            self._screen.begin(todo, left=self._not_included(todo))
         # Again, now that it runs: the last run's failure and the offer to
         # restart the computer have to go.
         self._render_banner(self._deferral())
-        self._terminal.setFocus()
+        if self._terminal_shown:
+            self._terminal.setFocus()
+
+    def _not_included(self, todo: Work) -> int:
+        """How many of the updates on offer *todo* leaves out."""
+        flatpaks = self._status.flatpak.count if self._include_flatpak() else 0
+        there = (self._system_update_possible(), flatpaks, self._firmware_count())
+        chosen = (todo.system, len(todo.flatpaks), len(todo.firmware))
+        return sum(n - m for n, m in zip(there, chosen))
+
+    def _keep_what_was_chosen(self) -> None:
+        """Do not ask about these packages again for a week."""
+        until = date.today() + timedelta(days=choices.PAUSE_DAYS)
+        self._settings.set_keeping(self._to_keep, until)
+        self._to_keep = []
+        self._status.zypper = self._without_what_is_kept()
+        # The question is answered, so nothing is put off any more.
+        if self._settings.deferred_for() == DEFER_QUESTION:
+            self._settings.set_deferred_until(None)
+
+    def _choose_again(self) -> None:
+        self._settings.set_keeping([])
+        self._status.zypper = self._without_what_is_kept()
+        self._show_the_choice()
+
+    # -- the update screen ------------------------------------------------ #
+
+    @property
+    def _terminal_shown(self) -> bool:
+        # Not isVisible(), which is False for everything in a hidden window.
+        return not self._terminal_box.isHidden()
+
+    def _on_terminal_button(self) -> None:
+        if self._screen.mode is Mode.CHOICE:
+            self._start_update(in_terminal=True)
+            return
+        self._terminal_box.setVisible(not self._terminal_shown)
+        self._arrange()
+        if self._terminal_shown:
+            self._terminal.setFocus()
+
+    def _on_terminal_needed(self, needed: bool) -> None:
+        """A question has come up that is answered in the terminal, or gone."""
+        if needed:
+            self._opened_for_a_question = not self._terminal_shown
+            self._terminal_box.show()
+            self._arrange()
+            self._terminal.setFocus()
+        elif self._opened_for_a_question:
+            self._opened_for_a_question = False
+            self._terminal_box.hide()
+            self._arrange()
+
+    def _follow_screen(self) -> None:
+        """The screen has another state, headline or question."""
+        self._show_headline()
+        self._arrange()
+        if self._in_run and self._runner.question is not None:
+            self._attention()
+
+    def _offer_the_choice(self, deferral) -> None:
+        """Show the choice on the screen, or take it away, as things stand."""
+        if self._screen.mode not in (None, Mode.CHOICE) or self._in_run:
+            return
+        z = self._status.zypper
+        choice = self._question()
+        put_off = question_put_off(z, deferral) and not self._choose_now
+        # The log of an update that was followed in the terminal stays under
+        # the list until it is cleared. There is no room for both.
+        if choice is None or put_off or self._terminal_shown:
+            if self._screen.mode is Mode.CHOICE:
+                self._screen.dismiss()
+            return
+        # There is no tickbox on the screen, and the choice is about these.
+        self._chk_system.setChecked(True)
+        prefs = self._settings.load()
+        self._screen.offer(
+            z,
+            choice,
+            confirm=not asks_nothing(dup_args_from_prefs(prefs)),
+            flatpaks=self._status.flatpak.refs if self._chk_flatpak.isChecked() else [],
+            firmware=(
+                self._status.firmware.updates if self._chk_firmware.isChecked() else []
+            ),
+        )
+
+    def _arrange(self) -> None:
+        """Show the parts and the buttons that go with the state of things."""
+        mode, running, terminal = self._screen.mode, self._in_run, self._terminal_shown
+        choosing = mode is Mode.CHOICE and not running
+        ended = mode in (Mode.FINISHED, Mode.STOPPED)
+        clear = terminal and not running and not ended
+        # zypper asks nothing about some removals, and a check takes the room
+        # for its moving bar.
+        in_terminal = not self._status.zypper.unasked and not (
+            clear or self._privileged.check_running
+        )
+        screen = mode is not None and (choosing or not terminal)
+        parts = {
+            # The list cannot change while the update runs, and one of the
+            # other two then gets the whole height.
+            self._splitter.widget(0): mode is None and not running,
+            self._screen.view: screen,
+            # The screen has a bar of its own.
+            self._run_box: running and not screen,
+            self._btn_hide_log: clear,
+            self._btn_check: mode is None,
+            self._btn_terminal: in_terminal if choosing else mode is not None,
+            self._btn_tomorrow: choosing,
+            self._btn_week: choosing,
+            self._btn_cancel: running and not self._screen.card_stops,
+            self._btn_install: running and self._screen.confirming,
+            self._btn_update: not running and not ended,
+            self._btn_restart: mode is Mode.FINISHED and self._screen.offer_restart,
+            self._btn_done: ended,
+        }
+        # What goes, goes first: the window grows at once to hold whatever is
+        # shown together, and does not shrink back.
+        for part, there in sorted(parts.items(), key=lambda p: p[1]):
+            part.setVisible(there)
+        self._check_act.setVisible(choosing or ended)
+        self._btn_terminal.setText(
+            "Choose in the terminal…"
+            if choosing
+            else "Hide terminal" if terminal else "Show terminal"
+        )
+        for button in (self._btn_update, self._btn_install, self._btn_done):
+            button.setDefault(parts[button])
+        self._update_buttons()
+
+    def _show_headline(self) -> None:
+        """The screen's headline while there is one, except in an update that is
+        followed in the terminal, which keeps the window as it was."""
+        plain, plain_below = self._plain_headline
+        said = self._screen.headline()
+        if self._screen.mode is Mode.RUNNING and self._terminal_shown:
+            if not self._runner.for_the_window:
+                said = None
+        headline, below = said or (plain, plain_below)
+        self._headline.setText(headline)
+        self._subline.setText(plain_below if below is None else below)
+        self._refresh_marks()
 
     def _on_run_progress(self, text: str, value: int, maximum: int) -> None:
         self._run_text.setText(text)
@@ -859,7 +1195,7 @@ class MainWindow(QMainWindow):
             # fwupd leaves no mark that lasts until the restart, so the app
             # keeps its own. zypper leaves one (restart.py).
             self._settings.note_restart_needed()
-        offer_restart = "zypper" in done and restart.zypper_wants_restart() or (
+        wants_restart = "zypper" in done and restart.zypper_wants_restart() or (
             "firmware" in done and self._run_firmware_reboot
         )
         self._run_firmware_reboot = False
@@ -878,6 +1214,13 @@ class MainWindow(QMainWindow):
         self._run_failure = None if ok else message
         self._run_declined = self._answering and self._runner.nothing_installed
         self._answering = False
+        if self._to_keep and "zypper" in done:
+            self._keep_what_was_chosen()
+        self._to_keep = []
+        self._rechecking = True
+        if "zypper" in done:
+            self._forget_what_is_installed()
+        asked_by_screen = self._end_on_screen(ok, message, wants_restart)
         if not ok:
             self._render_banner(self._deferral())
         # A run that failed keeps its log whatever the preference says: the
@@ -886,14 +1229,58 @@ class MainWindow(QMainWindow):
             self._reset_log_view()
         # Re-check so the list and counts reflect reality. This puts its own
         # message in the status bar, so it has to come after the reset.
-        self._on_check_clicked()
+        self._start_check(clear_deferral=True)
         if ok:
             # Over the check's own note, which its moving bar repeats: this may
             # be the one place that says Stop left updates out.
             self._statusbar(message)
         # Last, because it waits for an answer.
-        if offer_restart:
+        if wants_restart and not asked_by_screen:
             self._handle_reboot_needed()
+
+    def _forget_what_is_installed(self) -> None:
+        """Take what an update has installed off the list, which is on show
+        again before the next check is back if the user presses Done."""
+        runner, z = self._runner, self._checked
+        if not runner.for_the_window or runner.skipped:
+            return  # it is not certain what was installed
+        if self._status.zypper.keeping:
+            installed = {p.name for p in z.kept or ()}
+            settled = [p for p in z.settled if p.name not in installed]
+            self._checked = replace(z, settled=settled, kept=[], kept_download=0)
+        else:
+            self._checked = ZypperResult(failed_repos=z.failed_repos)
+        self._status.zypper = self._without_what_is_kept()
+
+    def _end_on_screen(self, ok: bool, message: str, wants_restart: bool) -> bool:
+        """What the update screen shows of an update that has ended. True if it
+        has told the user about the restart."""
+        screen, runner = self._screen, self._runner
+        if screen.mode is not Mode.RUNNING:
+            return False
+        if self._terminal_shown and not runner.for_the_window:
+            # An update for the terminal, seen there: the log, under the list.
+            screen.dismiss()
+        elif ok:
+            offer = wants_restart and self._settings.load().reboot_action == "offer"
+            screen.finish(restart=wants_restart, offer_restart=offer)
+            self._attention()
+            # Nobody sees the screen of a hidden window.
+            return self.isVisible()
+        elif runner.changed or (runner.was_stopped and runner.nothing_installed):
+            # Not a failure, so back to the list, and the banner says why.
+            self._run_declined = True
+            screen.dismiss()
+        else:
+            nothing = runner.installed_nothing or runner.nothing_installed
+            screen.stop(message, offer_terminal=nothing)
+            self._attention()
+        return False
+
+    def _attention(self) -> None:
+        """Mark the window in the task manager if the user is elsewhere."""
+        if not self.isActiveWindow():
+            QApplication.alert(self)
 
     def _handle_reboot_needed(self) -> None:
         if self._settings.load().reboot_action == "offer":
@@ -988,7 +1375,7 @@ class MainWindow(QMainWindow):
         # cannot disagree within a single pass.
         deferral = self._deferral()
         state, headline = self._summary(deferral)
-        self._headline.setText(headline)
+        self._offer_the_choice(deferral)
         self._render_banner(deferral)
         self._empty_text.setText(self._empty_list_text(z, deferral))
 
@@ -1006,11 +1393,10 @@ class MainWindow(QMainWindow):
             bits.append(f"uses {human_bytes(z.space_diff)} more disk space")
         elif z.count and z.space_diff < 0:
             bits.append(f"frees {human_bytes(-z.space_diff)} of disk space")
-        self._subline.setText(" · ".join(bits))
-
-        self._update_buttons()
+        self._plain_headline = headline, " · ".join(bits)
         self._mark_state = state
-        self._refresh_marks()
+        self._show_headline()
+        self._arrange()
         self._emit_state(deferral)
 
     def _empty_list_text(self, z, deferral) -> str:
@@ -1034,7 +1420,9 @@ class MainWindow(QMainWindow):
         """
         style = self._settings.load().icon_style
         text = self.palette().color(QPalette.WindowText)
-        if self._mark_state is TrayState.UPDATES:
+        if self._screen.mode is Mode.FINISHED:
+            mark = idle_icon(style, done_colour(self.palette()))
+        elif self._mark_state is TrayState.UPDATES:
             mark = updates_icon(style)
         elif self._mark_state is TrayState.ERROR:
             mark = error_icon(style, text)
@@ -1118,6 +1506,8 @@ class MainWindow(QMainWindow):
             return TrayState.IDLE, wording.PARTLY_CHECKED
         if self._restart_needed():
             return TrayState.IDLE, wording.RESTART_TO_FINISH
+        if z.keeping:
+            return TrayState.IDLE, wording.REST_UP_TO_DATE
         return TrayState.IDLE, wording.UP_TO_DATE
 
     # -- ui state helpers ------------------------------------------------- #
@@ -1150,27 +1540,25 @@ class MainWindow(QMainWindow):
         # while the banner offered the other half of a choice; there is no
         # choice to offer any more, because the update gets past an unreachable
         # source by itself.
-        self._btn_update.setText(wording.UPDATE_BUTTON)
+        waits = self._keep_and_wait(self._screen.option)
+        alone = waits and not (self._screen.work.flatpaks or self._screen.work.firmware)
+        self._btn_update.setText("Keep" if alone else wording.UPDATE_BUTTON)
 
     def _set_busy(self, busy: bool, text: str) -> None:
         self._btn_check.setEnabled(not busy)
+        self._check_act.setEnabled(not busy)
         self._progress.setVisible(busy)
         self._update_banner_button()
         # The update button reads check_running through
         # _busy_with_the_package_system(), so it has to be re-evaluated here as
         # well as in _render(): a check starting is the moment it has to go
         # grey, and _render() does not run until the check comes back.
-        self._update_buttons()
+        self._arrange()
         if text:
             self._statusbar(text)
 
     def _set_running(self, running: bool) -> None:
-        # The list cannot change while the update runs, and the terminal is
-        # where anything happens (including a question to answer), so the
-        # terminal gets the whole height until the run is over.
-        self._splitter.widget(0).setVisible(not running)
-        self._btn_update.setVisible(not running)
-        self._btn_cancel.setVisible(running)
+        self._in_run = running
         # Each run starts stoppable; _on_step_started() greys it for firmware.
         self._btn_cancel.setEnabled(True)
         self._btn_cancel.setToolTip("")
@@ -1180,25 +1568,12 @@ class MainWindow(QMainWindow):
             not running and self._status.flatpak.count > 0
         )
         self._chk_firmware.setEnabled(not running and self._firmware_count() > 0)
-        self._run_box.setVisible(running)
         if not running:
             # Ready for the next run: no count left over from this one.
             self._run_text.clear()
             self._run_bar.setRange(0, 0)
         self._update_banner_button()
-        self._update_log_controls()
-        if running:
-            # The runner has not started yet, so the line above cannot know.
-            self._btn_hide_log.hide()
-
-    def _update_log_controls(self) -> None:
-        # isVisibleTo(), not isVisible(): a child of a window that has never
-        # been shown reports isVisible() == False, which is wrong both while the
-        # app sits in the tray and under the offscreen platform the tests use.
-        self._btn_hide_log.setVisible(
-            self._terminal_box.isVisibleTo(self._splitter)
-            and not self._runner.is_running
-        )
+        self._arrange()
 
     def _reset_log_view(self) -> None:
         """Put the window back into its just-launched state.
@@ -1215,13 +1590,21 @@ class MainWindow(QMainWindow):
             self._run_failure = None
             self._render_banner(self._deferral())
         self._terminal.reset()
+        ended = self._screen.mode in (Mode.FINISHED, Mode.STOPPED)
+        # A choice may have waited for the log to go, but not one from before
+        # the update: the check that follows knows better.
+        waited = self._terminal_shown and not self._rechecking
         self._terminal_box.hide()
-        self._note.clear()
-        self._update_log_controls()
+        self._note.say("")
+        if ended:
+            self._screen.dismiss()
+        if ended or waited:
+            self._render()
+        self._arrange()
 
     def _statusbar(self, text: str) -> None:
         """Show a short-lived message beside the buttons for eight seconds."""
-        self._note.setText(text)
+        self._note.say(text)
         self._note_timer.start()
 
     def _update_banner_button(self) -> None:
@@ -1236,6 +1619,7 @@ class MainWindow(QMainWindow):
         """
         busy = self._busy_with_the_package_system()
         self._banner.button.setEnabled(not busy)
+        self._screen.view.stopped.button.setEnabled(not busy)
         # Not the "Remind me" pair: the only thing they do is put the check off,
         # which writes a date into this user's preferences and touches nothing
         # zypper owns.
@@ -1249,6 +1633,8 @@ class MainWindow(QMainWindow):
             self._on_switch_source_back_on(*banner.source)
         elif banner.action is Do.RESTART:
             self._offer_restart()
+        elif banner.action is Do.CHOOSE:
+            self._choose_again()
 
     # -- banner ------------------------------------------------------------ #
 
@@ -1261,6 +1647,10 @@ class MainWindow(QMainWindow):
         """
         z = self._status.zypper
         prefs = self._settings.load()
+        # What the update screen says itself is not said twice.
+        mode = self._screen.mode
+        kept = self._settings.keeping()
+        choice = self._question() if mode is None else None
         self._banner.show_banner(
             decide(
                 Facts(
@@ -1270,15 +1660,18 @@ class MainWindow(QMainWindow):
                     deferral=deferral,
                     unreachable_since=self._oldest_unreachable(z.failed_repos),
                     snapshots_ok=self._status.snapshots_ok,
-                    run_failure=self._run_failure,
+                    run_failure=None if mode is Mode.STOPPED else self._run_failure,
                     run_declined=self._run_declined,
                     answering=self._answering,
+                    choosing=mode is not None and not self._answering,
+                    why_choose=choice.why if choice else "",
+                    keeping_until=kept[1] if kept and mode is None else None,
                     check_failure=self._check_failure,
                     check_failure_detail=self._check_failure_detail,
                     switched_off=tuple(self._sources_we_switched_off()),
                     flatpak_failed=self._flatpak_failed(),
                     flatpak_error=self._status.flatpak.error or "",
-                    restart_needed=self._restart_needed(),
+                    restart_needed=self._restart_needed() and mode is not Mode.FINISHED,
                     offer_restart=prefs.reboot_action == "offer",
                 )
             )
@@ -1494,6 +1887,11 @@ class MainWindow(QMainWindow):
 
     # -- window lifecycle ----------------------------------------------- #
 
+    @property
+    def _failure_on_show(self) -> bool:
+        """Whether the record of a failed update can be read in the window."""
+        return self._terminal_shown or self._screen.mode is Mode.STOPPED
+
     def closeEvent(self, event) -> None:  # noqa: N802
         if self._runner.is_running:
             if not dialogs.ask(
@@ -1509,7 +1907,7 @@ class MainWindow(QMainWindow):
                 return
         elif (
             self._settings.load().reset_after_update == "on_close"
-            and self._run_failure is None
+            and not (self._run_failure is not None and self._failure_on_show)
         ):
             # A failed run keeps its log, as the setting promises: the
             # transcript is the only record of what went wrong.

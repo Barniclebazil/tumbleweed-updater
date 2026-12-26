@@ -1,5 +1,7 @@
 """The notice and the terminal's introduction when zypper stops at a question."""
 
+from dataclasses import replace
+
 import pytest
 
 from tumbleweed_updater import wording
@@ -25,12 +27,12 @@ WHY = (
 )
 
 
-def _introduction(z, no_confirm=False):
+def _introduction(z, no_confirm=False, choice=""):
     text = wording.introduction(
         system=True, flatpak_system=False, flatpak_user=False, firmware=False,
         snapshots_ok=True, question=z, no_confirm=no_confirm, vendor_change=False,
         wait_for_slow_servers=False, cleanup=False, firmware_needs_power=False,
-        dup_args=[],
+        dup_args=[], choice=choice,
     )
     assert max(map(len, text.splitlines())) <= 80, "the terminal would split a word"
     return " ".join(text.split())
@@ -139,3 +141,17 @@ def test_a_package_in_two_versions_is_named_once():
 
 def test_an_ordinary_update_explains_no_question():
     assert "needs a choice" not in _introduction(None)
+
+
+def test_the_terminal_says_what_was_chosen_in_the_window():
+    names = "Remove them and install everything (" + "ghc-skylighting and " * 4 + "pandoc)"
+    text = _introduction(None, no_confirm=True, choice=names)
+    assert f"1. Your choice: {names}" in text
+    assert "2. Install without asking to confirm" in text and "clash" not in text
+
+
+def test_the_terminal_warns_of_a_removal_zypper_does_not_ask_about():
+    text = _introduction(replace(_question("steam", wanted=["steam"]), unasked=True))
+    assert "No software source has steam any more" in text
+    assert 'asks "Continue?". To keep it, type n' in text
+    assert "numbered solutions" not in text

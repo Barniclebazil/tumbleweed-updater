@@ -314,6 +314,20 @@ def apply_pause(z: ZypperResult, names: list[str]) -> ZypperResult:
     )
 
 
+def helper_options(z: ZypperResult, pick: Pick | None) -> list[str]:
+    """What helper/run-update is told about a clash (its --keep=, …).
+
+    The names are the ones the user was shown. The helper starts nothing if the
+    answer would now do anything else to the packages on this computer."""
+    keep = z.at_stake if pick is Pick.KEEP else z.keeping
+    if keep:
+        return ["--keep=" + ",".join(keep)]
+    if pick is not Pick.EVERYTHING:
+        return []
+    lists = (("--remove=", z.would_remove), ("--switch=", z.supplier_changes))
+    return [option + ",".join(names) for option, names in lists if names]
+
+
 def keeping_text(z: ZypperResult, until: str) -> str:
     held = len(z.held)
     waiting = f" {count(held, 'update')} {'waits' if held == 1 else 'wait'} for that." if held else ""

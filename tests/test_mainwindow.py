@@ -91,7 +91,10 @@ def isolated_config_home(tmp_path, monkeypatch):
     SettingsStore().set_disabled_sources([])
     SettingsStore().set_deferred_until(None)
     SettingsStore().note_unreachable_sources([])
+    SettingsStore().set_keeping([])
     SettingsStore()._s.remove("update/restartSinceBoot")
+    # The window with the terminal. tests/test_updatescreen.py has the steps.
+    SettingsStore()._s.setValue("update/showTerminal", True)
 
 
 @pytest.fixture
@@ -140,7 +143,7 @@ def _pump_until(predicate, timeout_ms=5000):
 def _leave_a_finished_update_on_screen(win) -> None:
     """The state the window is in once an update has run: panel up, log in it."""
     win._terminal_box.show()
-    win._update_log_controls()
+    win._arrange()
     win._terminal.feed(b"Installing: qt6-declarative-tools ...[done]\r\n")
     assert "qt6-declarative-tools" in win._terminal.buffer_text()
 
@@ -150,7 +153,7 @@ def _log_is_showing(win) -> bool:
 
 
 def _save(prefs_kwargs) -> None:
-    SettingsStore().save(Prefs(**prefs_kwargs))
+    SettingsStore().save(Prefs(show_terminal=True, **prefs_kwargs))
 
 
 def test_closing_to_the_tray_clears_the_log_by_default(window):
@@ -674,7 +677,7 @@ def _start_update_from(win, monkeypatch, button):
     """Press *button* and return the argv of the zypper step it started."""
     started = {}
     monkeypatch.setattr(
-        type(win._runner), "start", lambda self, steps: started.setdefault(
+        type(win._runner), "start", lambda self, steps, **_kw: started.setdefault(
             "steps", steps
         )
     )
@@ -756,7 +759,7 @@ def test_a_press_that_got_through_anyway_starts_nothing(window, monkeypatch):
     _ready_to_update(window)
     started = {}
     monkeypatch.setattr(
-        type(window._runner), "start", lambda self, steps: started.setdefault(
+        type(window._runner), "start", lambda self, steps, **_kw: started.setdefault(
             "steps", steps
         )
     )
@@ -1412,7 +1415,7 @@ def _flatpak_only(win, monkeypatch, no_confirm):
     win._chk_flatpak.setChecked(True)
     seen = {}
     monkeypatch.setattr(
-        type(win._runner), "start", lambda self, steps: seen.setdefault("s", steps)
+        type(win._runner), "start", lambda self, steps, **_kw: seen.setdefault("s", steps)
     )
     win._on_update_clicked()
     return seen["s"]
@@ -1544,7 +1547,8 @@ def test_the_tray_says_up_to_date_in_the_headline_s_words(window):
 
 
 def test_the_menu_lists_snapshots_first_and_quit_last(window):
-    texts = [a.text() for a in window._menu_btn.menu().actions() if not a.isSeparator()]
+    texts = [a.text() for a in window._menu_btn.menu().actions()
+             if not a.isSeparator() and a.isVisible()]
     assert texts == [
         "Snapshots…",
         "Clean up…",
@@ -1568,7 +1572,7 @@ def test_the_slow_server_preference_reaches_the_check_and_the_update(
     _ready_to_update(window)
     seen = {}
     monkeypatch.setattr(
-        type(window._runner), "start", lambda self, s: seen.setdefault("s", s)
+        type(window._runner), "start", lambda self, s, **_kw: seen.setdefault("s", s)
     )
     window._on_update_clicked()
     argv = seen["s"][0].argv
@@ -1641,7 +1645,7 @@ def test_a_failed_firmware_check_is_not_a_problem_to_show(window):
 def _run_steps(win, monkeypatch):
     seen = {}
     monkeypatch.setattr(
-        type(win._runner), "start", lambda self, steps: seen.setdefault("s", steps)
+        type(win._runner), "start", lambda self, steps, **_kw: seen.setdefault("s", steps)
     )
     win._on_update_clicked()
     return seen.get("s")

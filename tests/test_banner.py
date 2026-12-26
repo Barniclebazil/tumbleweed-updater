@@ -8,7 +8,7 @@ from datetime import date
 
 from tumbleweed_updater import wording
 from tumbleweed_updater.banner import Do, Facts, decide
-from tumbleweed_updater.settings import DEFER_SOURCES
+from tumbleweed_updater.settings import DEFER_QUESTION, DEFER_SOURCES
 from tumbleweed_updater.sources import Action, Package, ZypperResult
 
 _LIST = [Package("a", Action.UPGRADE, "2", "1", "x86_64")]
@@ -73,3 +73,29 @@ def test_other_programs_words_go_to_the_details_only():
     )
     assert "Curl" not in banner.text and "summary" not in banner.text
     assert banner.details == "[|] Curl error (28)\nUnable to load summary"
+
+
+_CLASH = ZypperResult(
+    needs_decision=True, settled=[Package("steam", Action.REMOVE, "", "1", "x86_64"), *_LIST]
+)
+
+
+def test_a_choice_on_the_screen_is_not_repeated_in_the_banner():
+    assert decide(Facts(zypper=_CLASH, choosing=True)) is None
+    # What else there is to say still is.
+    banner = decide(Facts(zypper=_CLASH, choosing=True, run_failure="It stopped."))
+    assert banner.text == "It stopped." and banner.put_off is None
+
+
+def test_the_banner_leads_to_the_choice_when_the_list_is_on_show():
+    banner = decide(Facts(zypper=_CLASH, why_choose="steam cannot stay."))
+    assert banner.text == f"steam cannot stay. {wording.UPDATE_TO_CHOOSE}"
+    assert (banner.action, banner.put_off) == (Do.UPDATE, DEFER_QUESTION)
+    assert not banner.problem
+
+
+def test_what_is_being_kept_can_be_chosen_again():
+    z = ZypperResult(packages=_LIST, keeping=["steam"])
+    banner = decide(Facts(zypper=z, total=1, keeping_until=date(2027, 1, 2)))
+    assert "keeping steam until 02/01/2027" in banner.text
+    assert banner.action is Do.CHOOSE and not banner.problem

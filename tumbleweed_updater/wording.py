@@ -39,6 +39,9 @@ CHECK_FAILED = (
 COULD_NOT_CHECK = "Could not check for updates"
 # Likewise for nothing to do: the tray once said "Up to date" here.
 UP_TO_DATE = "Your system is up to date"
+# The same while the user keeps packages that some of the updates clash with.
+REST_UP_TO_DATE = "Everything else is up to date"
+UPDATE_TO_CHOOSE = "Press Update now to see what you can do."
 # Before the first check since the computer started: the list is kept in a
 # place that is emptied at every start, so there is nothing to go by yet.
 NOT_CHECKED_YET = "Not checked for updates yet"
@@ -394,9 +397,12 @@ def relative_time(iso: str) -> str:
     return f"{count(secs // 86400, 'day')} ago"
 
 
-def _wrapped(text: str) -> str:
-    """A paragraph for the terminal, which breaks a long line mid-word."""
-    return textwrap.fill(text, 78, break_long_words=False, break_on_hyphens=False)
+def _wrapped(text: str, indent: str = "") -> str:
+    """A paragraph for the terminal, which breaks a long line mid-word.
+    *indent* goes before every line but the first."""
+    return textwrap.fill(
+        text, 78, subsequent_indent=indent, break_long_words=False, break_on_hyphens=False
+    )
 
 
 def _how_to_answer(z: ZypperResult) -> list[str]:
@@ -408,6 +414,18 @@ def _how_to_answer(z: ZypperResult) -> list[str]:
     full, because the window's list is hidden while the update runs.
     """
     wanted, unused = z.still_wanted, _unused(z)
+    if z.unasked:
+        it = _it(wanted)
+        return [
+            _wrapped(
+                f"No software source has {names_text(wanted, None)} any more, and "
+                f"these updates do not work with {it}. zypper, the program that "
+                f"installs the updates, removes {it} without asking about it. "
+                f"{_why_it_matters(wanted)} Before it installs anything, zypper "
+                f'lists every change and asks "Continue?". To keep {it}, type n '
+                "and press Enter: nothing is installed."
+            )
+        ]
     lines = [
         "This update needs a choice from you. zypper, the program that installs "
         "the updates, describes each clash and lists numbered solutions. Type "
@@ -464,13 +482,15 @@ def introduction(
     cleanup: bool,
     firmware_needs_power: bool,
     dup_args: list[str],
+    choice: str = "",
 ) -> str:
     """What the terminal says before an update starts: what will run, and how.
 
     It ends with the exact command. The free-text options are stored in the
     user's config, so this is the only place the argument list that will run as
     root can be seen. *question* is the check's result when it stopped at a
-    question for the user to answer in this run, or None.
+    question for the user to answer in this run, or None. *choice* is what they
+    chose in the window instead.
     """
     flatpak = flatpak_system or flatpak_user
     steps = []
@@ -495,13 +515,13 @@ def introduction(
 
     notes = []
     if system:
+        if choice:
+            notes.append(f"Your choice: {choice}")
         if vendor_change:
             notes.append("Packages may switch to a different supplier (vendor change)")
         if no_confirm and question is None:
-            notes.append(
-                "Install without asking to confirm. If packages clash, the "
-                "update stops instead of asking."
-            )
+            clash = "" if choice else ". If packages clash, the update stops instead of asking."
+            notes.append(f"Install without asking to confirm{clash}")
         if wait_for_slow_servers:
             notes.append("Wait for slow download servers instead of moving on")
         if cleanup:
@@ -515,7 +535,7 @@ def introduction(
         )
     if notes:
         lines += ["", "Options in effect:"]
-        lines += [f"  {i}. {note}" for i, note in enumerate(notes, 1)]
+        lines += [_wrapped(f"  {i}. {note}", "     ") for i, note in enumerate(notes, 1)]
     if firmware and firmware_needs_power:
         lines += [
             "",

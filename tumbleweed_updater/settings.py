@@ -102,6 +102,8 @@ class Prefs:
     # Update behaviour toggles (all map to well-known zypper dup options).
     dup_allow_vendor_change: bool = False
     dup_non_interactive: bool = False
+    # The terminal while an update runs, instead of the list of steps.
+    show_terminal: bool = False
     # Whether the helpers drop download servers far slower than the rest.
     skip_slow_mirrors: bool = True
     cleanup_after_update: bool = True
@@ -188,6 +190,7 @@ class SettingsStore:
             dup_non_interactive=_as_bool(
                 s.value("zypper/nonInteractive", d.dup_non_interactive)
             ),
+            show_terminal=_as_bool(s.value("update/showTerminal", d.show_terminal)),
             skip_slow_mirrors=_as_bool(
                 s.value("update/skipSlowMirrors", d.skip_slow_mirrors)
             ),
@@ -230,6 +233,7 @@ class SettingsStore:
         # downloads every package before installing any unless told
         # "--download as-needed", so it changed nothing and is gone.
         s.remove("zypper/downloadInAdvance")
+        s.setValue("update/showTerminal", p.show_terminal)
         s.setValue("update/skipSlowMirrors", p.skip_slow_mirrors)
         s.setValue("update/cleanup", p.cleanup_after_update)
         s.setValue("update/rebootAction", p.reboot_action)
@@ -250,13 +254,7 @@ class SettingsStore:
     # on purpose long ago (the debug and source repositories, the installation
     # medium), and nagging about those would be wrong.
     def disabled_sources(self) -> list[str]:
-        value = self._s.value("sources/disabledByUs", [])
-        if isinstance(value, str):
-            # A one-element list comes back as a bare string on some backends.
-            return [value] if value else []
-        if isinstance(value, (list, tuple)):
-            return [str(v) for v in value if str(v)]
-        return []
+        return self._list("sources/disabledByUs")
 
     def set_disabled_sources(self, aliases: list[str]) -> None:
         # Sorted and de-duplicated so the stored value does not churn.
@@ -275,9 +273,10 @@ class SettingsStore:
     # disabled_sources() above and for the same reason: QSettings hands a
     # one-element list back as a bare string, and this is the shape that copes.
 
-    def _unreachable_raw(self) -> list[str]:
-        value = self._s.value("sources/unreachableSince", [])
+    def _list(self, key: str) -> list[str]:
+        value = self._s.value(key, [])
         if isinstance(value, str):
+            # A one-element list comes back as a bare string on some backends.
             return [value] if value else []
         if isinstance(value, (list, tuple)):
             return [str(v) for v in value if str(v)]
@@ -293,7 +292,7 @@ class SettingsStore:
         """
         wanted = set(aliases)
         known = {}
-        for entry in self._unreachable_raw():
+        for entry in self._list("sources/unreachableSince"):
             alias, _, day = entry.partition("|")
             if alias in wanted:
                 known[alias] = day
@@ -309,7 +308,7 @@ class SettingsStore:
 
     def unreachable_since(self, alias: str) -> date | None:
         """The day *alias* was first found unreachable, if it is on record."""
-        for entry in self._unreachable_raw():
+        for entry in self._list("sources/unreachableSince"):
             name, _, day = entry.partition("|")
             if name != alias:
                 continue
@@ -332,6 +331,31 @@ class SettingsStore:
     def restart_needed(self) -> bool:
         noted = self._s.value("update/restartSinceBoot", "", str)
         return bool(noted) and noted == restart.boot_id()
+
+    # -- packages the user chose to keep ---------------------------------- #
+    #
+    # After "Keep", the same clash is not put to the user again until a day a
+    # week later (choices.apply_pause). Not a deferral: updates that do not
+    # touch these packages are still shown and offered.
+
+    def keeping(self) -> tuple[list[str], date] | None:
+        """The packages being kept and the day that ends, or None."""
+        names = self._list("update/keeping")
+        try:
+            day = date.fromisoformat(self._s.value("update/keepingUntil", "", str))
+        except ValueError:
+            return None
+        return (names, day) if names and day > date.today() else None
+
+    def set_keeping(self, names: list[str], until: date | None = None) -> None:
+        """Keep *names* until that day. No names ends it."""
+        if names and until is not None:
+            self._s.setValue("update/keeping", list(names))
+            self._s.setValue("update/keepingUntil", until.isoformat())
+        else:
+            self._s.remove("update/keeping")
+            self._s.remove("update/keepingUntil")
+        self._s.sync()
 
     # -- putting the check off for a day or a week ------------------------ #
     #
@@ -467,6 +491,11 @@ def solver_args_from_prefs(p: Prefs) -> list[str]:
 # question is to give up, not to pick a solution (that is --force-resolution,
 # which is not on the allow-list).
 _NO_CONFIRM = ("-y", "--no-confirm")
+
+
+def asks_nothing(args: list[str]) -> bool:
+    """Whether *args* tell zypper to go ahead without asking."""
+    return any(a in _NO_CONFIRM for a in args)
 
 
 def interactive_dup_args(args: list[str]) -> list[str]:

@@ -10,7 +10,7 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QApplication, QCheckBox, QMessageBox
 
 from tumbleweed_updater import autostart, dialogs
-from tumbleweed_updater.settings import SettingsStore
+from tumbleweed_updater.settings import Prefs, SettingsStore
 from tumbleweed_updater.settingsdialog import SettingsDialog
 
 
@@ -346,3 +346,14 @@ def test_skip_slow_servers_tickbox_reflects_and_saves_the_preference(app, store)
     dialog = SettingsDialog(store, _StubRunner())
     assert dialog._skip_slow.isChecked()
     dialog.close()
+
+
+def test_the_terminal_is_a_preference_and_off_to_begin_with(app, store):
+    store.save(Prefs())
+    dialog = SettingsDialog(store, _StubRunner())
+    assert not dialog._show_terminal.isChecked()
+    dialog._show_terminal.setChecked(True)
+    dialog._save()
+    assert store.load().show_terminal
+    dialog.close()
+    store.save(Prefs())

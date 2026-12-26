@@ -205,14 +205,23 @@ class SettingsDialog(QDialog):
             "Installs updates without stopping to ask whether to go ahead, and "
             "accepts licence agreements automatically. Flatpak apps are "
             "updated without asking too. Firmware updates still ask.\n\n"
-            "If packages in the update clash with each other, the update stops "
-            "and nothing is installed. If the last check for updates found a "
-            "clash, zypper asks in the terminal for that update, so that you "
-            "can choose a solution.\n\n"
+            "If packages in the update clash with each other, you are still "
+            "asked what to do, and nothing is installed before you choose.\n\n"
             "zypper options: -y --auto-agree-with-licenses\n"
             "flatpak option: -y"
         )
         grid.addRow("", self._non_interactive)
+
+        self._show_terminal = QCheckBox("Show the terminal while updating")
+        self._show_terminal.setChecked(self._prefs.show_terminal)
+        self._show_terminal.setToolTip(
+            "Shows everything the update prints, instead of a list of steps "
+            "that is ticked off. If packages clash with each other, you choose a "
+            "solution in the terminal.\n\n"
+            "Without this, Show terminal in the window does the same for the "
+            "update that is running."
+        )
+        grid.addRow("", self._show_terminal)
 
         self._skip_slow = QCheckBox("Skip slow download servers")
         self._skip_slow.setChecked(self._prefs.skip_slow_mirrors)
@@ -255,10 +264,10 @@ class SettingsDialog(QDialog):
         idx = self._reset_after.findData(self._prefs.reset_after_update)
         self._reset_after.setCurrentIndex(idx if idx >= 0 else 0)
         self._reset_after.setToolTip(
-            "Chooses when the terminal below the package list is cleared and "
-            "hidden after an update.\n\n"
-            "The log of a failed update stays on screen until you clear it "
-            "with Clear log, or until the next update.\n\n"
+            "Chooses when the window goes back to the list of updates and "
+            "clears the terminal after an update.\n\n"
+            "After a failed update, that waits until you press Done or Clear "
+            "log, or until the next update.\n\n"
             "Clearing removes it from the window only. The last 20 logs are "
             "saved as files, under Saved logs in the menu."
         )
@@ -536,6 +545,7 @@ class SettingsDialog(QDialog):
             icon_style=self._icon_style.currentData(),
             dup_allow_vendor_change=self._allow_vendor.isChecked(),
             dup_non_interactive=self._non_interactive.isChecked(),
+            show_terminal=self._show_terminal.isChecked(),
             skip_slow_mirrors=self._skip_slow.isChecked(),
             cleanup_after_update=self._cleanup.isChecked(),
             reboot_action=self._reboot_action.currentData(),

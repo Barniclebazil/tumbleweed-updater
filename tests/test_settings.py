@@ -14,6 +14,7 @@ from tumbleweed_updater.settings import (
     Prefs,
     SettingsStore,
     appearance_from_prefs,
+    asks_nothing,
     dup_args_from_prefs,
     interactive_dup_args,
 )
@@ -102,6 +103,7 @@ def test_settings_roundtrip_every_field(app):
         include_flatpak=False,
         dup_allow_vendor_change=True,
         dup_non_interactive=True,
+        show_terminal=True,
         cleanup_after_update=False,
         reboot_action="offer",
         reset_after_update="never",
@@ -517,3 +519,25 @@ def test_skip_slow_mirrors_defaults_on_and_round_trips(app):
     assert store.load().skip_slow_mirrors is True
     store.save(Prefs(skip_slow_mirrors=False))
     assert store.load().skip_slow_mirrors is False
+
+
+def test_what_is_kept_round_trips_and_ends_by_itself(app):
+    store = SettingsStore()
+    today = date.today()
+    store.set_keeping([])
+    assert store.keeping() is None
+    # One name comes back from QSettings as a bare string.
+    store.set_keeping(["steam"], today + timedelta(days=7))
+    assert SettingsStore().keeping() == (["steam"], today + timedelta(days=7))
+    store.save(Prefs())
+    assert store.keeping() is not None, "the dialog must not clear it"
+    store.set_keeping(["steam", "vlc"], today)
+    assert store.keeping() is None, "the day it ends is a day to ask again"
+    store._s.setValue("update/keepingUntil", "soon")
+    assert store.keeping() is None
+    store.set_keeping([])
+
+
+def test_the_options_that_mean_go_ahead_without_asking():
+    assert asks_nothing(["-y"]) and asks_nothing(["--no-confirm"])
+    assert not asks_nothing(["--no-recommends"])
