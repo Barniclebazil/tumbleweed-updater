@@ -29,10 +29,10 @@ Recommends:     snapper-zypp-plugin
 %description
 Tumbleweed Updater lives in the system tray and follows the Plasma theme while
 the system is current, turning orange when system, Flatpak or firmware updates
-are available. It runs "zypper dup" in an embedded terminal so the user
-can answer the resolver's questions, and relies on snapper-zypp-plugin for the
-pre/post Btrfs snapshots. A systemd timer checks for updates in the background;
-the cadence is configurable from the app.
+are available. It runs "zypper dup" and shows its progress, its questions and
+any package conflict in the window, with the terminal available at any time. It
+relies on snapper-zypp-plugin for the pre/post Btrfs snapshots. A systemd timer
+checks for updates in the background; the cadence is configurable from the app.
 
 %prep
 %autosetup -n %{name}-%{version}
