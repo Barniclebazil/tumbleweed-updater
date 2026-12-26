@@ -4,7 +4,8 @@ Read this before changing `runner.py`, `helper/run-update`, `terminal.py`,
 `pty_session.py`, `progress.py`, `runlog.py`, `restart.py`, `dupargs.py` or
 anything about what an update runs. Privileges and polkit are in
 [privileges.md](privileges.md), mirror speed and unreachable sources in
-[checking.md](checking.md).
+[checking.md](checking.md), the questions an update can ask in
+[choices.md](choices.md), and the screen that shows it in [window.md](window.md).
 
 ## 1 Update options
 
@@ -32,7 +33,7 @@ longer does, because that wiped the introduction before anyone could read it.
 
 The same preference, `dup_non_interactive`, also gives both Flatpak steps `-y`
 (`UpdateRunner.build_queue(flatpak_yes=…)`, passed from
-`MainWindow._on_update_clicked()`), so Flatpak stops asking "Proceed with these
+`MainWindow._start_update()`), so Flatpak stops asking "Proceed with these
 changes?". The solver-question override above does not touch it, since that
 question is about zypper's solver only. `-y` is zypper's non-interactive mode,
 and on a clash between packages its answer is cancel (`(c): c`, exit 4), not the
@@ -61,22 +62,26 @@ A question from the solver is a state, not an error. The check's dry run is
 `<prompt>` with no `<install-summary>`), carried through `statusfile`, and
 `MainWindow._system_update_possible()` (`count > 0 or needs_decision`) keeps the
 update button, the system tickbox and the tray's "Update now…"
-(`TrayState.UPDATES`) live, because an interactive `zypper dup` in the terminal
-is the only place the user can answer. That is what `sudo zypper dup` offers at
-a shell. That run goes through `settings.interactive_dup_args()`, dropping
+(`TrayState.UPDATES`) live.
+
+The user answers on the update screen ([choices.md](choices.md), section 2). The rest of
+this section is about the update that is followed in the terminal, where zypper asks. It
+is used for someone who prefers the terminal, and when the answers could not be worked
+out. That run goes through `settings.interactive_dup_args()`, dropping
 `-y`/`--no-confirm` whatever Settings says, and the terminal intro tells the
 user to type a number.
 
-`sources.explain_question()` works out what the question comes to. It repeats
+`clash.explain()` works out what the question comes to. It repeats
 the dry run with `--force-resolution`, which lets zypper settle the clash
-itself, and stores the resulting list in `ZypperResult.settled`. The window
-shows that list under "System packages (waiting for your choice)" and does not
+itself, and stores the resulting list in `ZypperResult.settled`. The list of updates
+shows it under "System packages (waiting for your choice)" and does not
 count it, since it depends on the answer. `helper/check` does this only when
 every software source answered: with one missing, zypper would remove whatever
 came from it.
 
-`--force-resolution` is for the dry run only and is not in `dupargs.py`. It
-settles a clash by removing programs without asking.
+`--force-resolution` is not in `dupargs.py`, because it settles a clash by removing
+programs without asking. A real update gets it only from `run-update --remove=`, after the
+user has seen which packages go and a dry run has removed exactly those.
 
 `leftovers.still_wanted()` sorts the packages that would go. A package is a
 leftover when all of these are true:
@@ -156,7 +161,9 @@ helper. Flatpak answers "no" to a closed terminal (`flatpak_yes_no_prompt()`,
 read in 1.18.6). SIGTERM is not passed on, since a
 shutdown sends every process its own. With nothing running (waiting for the
 package lock, say) the helper leaves at once with exit 130. Do not go back to
-`subprocess.call()`: it killed zypper 0.25 s after Ctrl-C.
+`subprocess.call()`: it killed zypper 0.25 s after Ctrl-C. The dry runs of `--window` are
+the exception. They change nothing, so Ctrl-C may end them, and the helper then starts no
+update.
 
 The app's end of a terminal is not inheritable (`pty_session.py`). `pty.fork()`
 leaves it so, and "Restart the app" replaces the process in place
@@ -325,6 +332,10 @@ makes the terminal shorter after every run, when the package list comes back, so
 that lost the lines around a failure. Empty lines go from the bottom first, and
 only what still does not fit moves into the scrollback.
 
+The terminal takes part in every update, shown or not: the screen's answers go through
+it, and its log has the whole output. A terminal that has never been shown is 80 columns by
+24 lines.
+
 Each run is also saved to a file by `runlog.py` (`TerminalWidget.log`, a
 `runlog.RunLog`), written as the output arrives, so it survives Clear log, a
 quit, a restart and the app stopping part way. The files are in
@@ -357,6 +368,11 @@ by its words and not by `<87%>`, which a narrow line drops; the preload fills
 the download half of the bar and the text says "downloading packages". Missing
 that pair is what left a 12-second moving bar at the start of every update in
 the 2026-10-05 screencast.
+
+`follow.PackageFollower` reads the same lines for the update screen, for the state of each
+package, the sizes and the speed. It goes by the name in the line, since zypper shortens a
+long one and may put the result straight after it, as in
+`Installing: sdbootutil-dracut-measure-pcr-1+git20261222.ba7c1eb-1.1.noar[done]`.
 
 Downloads and installs count together, an installed package counts as downloaded
 (one already on disk prints no download line), and the bar never goes backwards.

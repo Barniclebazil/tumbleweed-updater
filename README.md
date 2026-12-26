@@ -10,46 +10,50 @@ Features:
 2. Shows a window listing the pending system, Flatpak and firmware updates,
    with the installed and the new version of each. Each group can be left out
    of an update.
-3. Runs the update in an embedded terminal, so you answer `zypper`'s prompts
-   (the resolver's "Choose from above solutions", vendor changes, and so on) as
-   if you had run `zypper dup` yourself. A bar shows how far it has got. When
-   packages clash, the window names the ones that would be removed before the
-   update starts, and says whether you installed them or other software uses
-   them. The terminal explains the solutions that `zypper` offers.
-4. Stops between packages. Stop update lets `zypper` finish the package it is
+3. Shows an update as a list of steps beside a list of the packages, which is
+   ticked off as they are installed. `zypper`'s questions come up with a button for
+   each answer and a suggestion. When packages clash, the window shows what each
+   answer does before anything starts: remove the packages that are in the way and
+   install everything, or keep them and install the rest. It says whether you
+   installed them or other software uses them. After Keep, you are not asked about
+   the same clash for a week.
+4. Has the terminal behind it. Show terminal brings up `zypper`'s own output at any
+   time. With "Show the terminal while updating" on in Settings, every update runs
+   there, and you answer `zypper`'s prompts as if you had run `zypper dup` yourself.
+5. Stops between packages. Stop update lets `zypper` finish the package it is
    installing and then stops it. If the app quits during a system update, the
    update carries on without it, and stops only if it needs an answer.
-5. Takes Btrfs snapshots through `zypper` itself via `snapper-zypp-plugin`, the
+6. Takes Btrfs snapshots through `zypper` itself via `snapper-zypp-plugin`, the
    same pre/post snapshots a manual `sudo zypper dup` produces. The app warns if
    that plugin is missing.
-6. Installs firmware updates through `fwupd`, and always asks before it does.
+7. Installs firmware updates through `fwupd`, and always asks before it does.
    A firmware update has no snapshot and cannot be stopped part way.
-7. Checks for updates in the background with a systemd timer. The schedule
+8. Checks for updates in the background with a systemd timer. The schedule
    (hourly to weekly, or never) is set from the app's settings. On a laptop
    the scheduled check is skipped while running on battery.
-8. Lets you browse the Btrfs snapshots snapper has taken, see what changed
+9. Lets you browse the Btrfs snapshots snapper has taken, see what changed
    in a pre/post pair, roll back to one, or delete one (Menu → Snapshots…).
-9. Finds packages that were installed for other software and that nothing needs
-   any more, and removes the ones you tick (Menu → Clean up…). Packages you may
-   be using yourself are listed separately, with the reason, and so are packages
-   that none of your software sources has any more. Selecting a package shows
-   its description and its commands. `zypper` takes the same snapshots as for an
-   update.
-10. Keeps a log of each update. Closing the window to the tray clears the
+10. Finds packages that were installed for other software and that nothing needs
+    any more, and removes the ones you tick (Menu → Clean up…). Packages you may
+    be using yourself are listed separately, with the reason, and so are packages
+    that none of your software sources has any more. Selecting a package shows
+    its description and its commands. `zypper` takes the same snapshots as for an
+    update.
+11. Keeps a log of each update. Closing the window to the tray clears the
     terminal, or you can clear it yourself with Clear log. The log of a failed
     update stays until you clear it or start another update. The last 20 logs
     are also saved as files (Menu → Saved logs). The same folder has
     `removed-packages.log`, which lists the packages each clean-up removed.
-11. Keeps a reminder in the window and the tray tooltip while an installed
+12. Keeps a reminder in the window and the tray tooltip while an installed
     update is waiting for a restart.
-12. Skips openSUSE download servers that are far slower than the rest. The app
+13. Skips openSUSE download servers that are far slower than the rest. The app
     downloads a small test file from each server before every update, and about
     once a day for the checks.
-13. Waits for PackageKit, which holds the system package lock while it runs and
+14. Waits for PackageKit, which holds the system package lock while it runs and
     makes `zypper` fail with "System management is locked". The app also offers
     to turn off Plasma's own update notifier, which is what keeps waking
     PackageKit. Discover is not affected either way.
-14. Updates the rest of the system when a software source cannot be reached.
+15. Updates the rest of the system when a software source cannot be reached.
     `zypper dup` refuses to run if a source fails during its own run, so the app
     checks every source first and then runs the update with `--no-refresh`. The
     details already saved on this computer are used for the missing source.

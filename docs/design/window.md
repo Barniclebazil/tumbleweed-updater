@@ -1,12 +1,12 @@
 # Window
 
-Read this before changing `mainwindow.py`, `updatelist.py`, `banner.py`,
-`bannerbox.py`, `wording.py`, `settingsdialog.py`, `termthemes.py` or
-`konsole.py`.
+Read this before changing `mainwindow.py`, `updatescreen.py`, `runscreen.py`,
+`runview.py`, `updatelist.py`, `banner.py`, `bannerbox.py`, `wording.py`,
+`settingsdialog.py`, `termthemes.py` or `konsole.py`.
 
 ## 1 Module split
 
-`mainwindow.py` holds the window and its behaviour. Four parts were taken out of
+`mainwindow.py` holds the window and its behaviour. These parts are kept out of
 it:
 
 1. `wording.py` (Qt-free) holds the headlines, the banner's sentences and the
@@ -17,6 +17,10 @@ it:
    `decide(Facts)` returns a `Banner` or None, and each rule can be tested
    without a window.
 4. `bannerbox.py` draws a `Banner` and reports which button was pressed.
+5. `runscreen.py` (Qt-free) says what the update screen shows: its steps, its list, its
+   headlines and the line about what is happening now.
+6. `runview.py` draws the update screen and holds no rules.
+7. `updatescreen.py` follows the runner and keeps the two in step (section 3).
 
 ## 2 Layout
 
@@ -29,10 +33,12 @@ firmware one), which keeps `_chk_system`/`_chk_flatpak` behaving like the
 QCheckBoxes they replaced.
 
 An empty list is replaced by the mark and one line (`_list_stack`,
-`_empty_list_text()`), and the list is hidden during a run (`_set_running`) so
-the terminal has the window. There is no menu bar or status bar: a hamburger
+`_empty_list_text()`). `_arrange()` decides which of the list, the update screen and the
+terminal are shown, and which buttons. It hides before it shows, because the window grows
+at once to hold whatever is visible together and does not shrink back. There is no menu bar or status bar: a hamburger
 `QToolButton` (`_menu_btn`, Alt+M opens it) holds the menu, and `_statusbar()`
-writes to `_note`, a label beside the buttons, cleared after 8 s.
+writes to `_note`, a label beside the buttons, cleared after 8 s. The label is cut short
+to the room there is, so a long message does not widen the window either.
 
 `_state_mark` (`_MARK_SIZE`) shows the app's mark beside the headline, drawn by
 `_refresh_marks()` from the state that `_summary()` returns. The headline, the
@@ -44,7 +50,64 @@ The headline with nothing to install is `wording.UP_TO_DATE`, but
 status file is in `/run`), `wording.PARTLY_CHECKED` when the Flatpak check
 failed and `wording.RESTART_TO_FINISH` when a restart is waiting.
 
-## 3 Banner
+## 3 Update screen
+
+### 3.1 Design
+
+The user chose the "Steps and list" layout on 26 December 2026 from a set of mock-ups: the
+steps of the update on the left, and on the right what is happening now above the list of
+packages. The user also decided that a clash is answered here, that each answer has an (i)
+that explains what it does, and that the terminal can be shown at any time.
+
+`runscreen.Mode` has four states:
+
+1. CHOICE: nothing has started. The cards of [choices.md](choices.md), section 2, with
+   the list of what the selected answer changes.
+2. RUNNING: progress, or a question of the running update. With "Install without asking me
+   to confirm" off, zypper's "Continue?" is the Confirm step, with an Install button.
+3. FINISHED: what was installed and what was left out. It stays until Done, until the next
+   check that has news, or as "Clear the update log" in Settings says.
+4. STOPPED: how far the update got.
+
+With no state (`UpdateScreen.mode` is None) the window shows the list of updates.
+
+### 3.2 Two kinds of update
+
+An update is started either for the screen or for the terminal
+(`MainWindow._start_update()`). The one for the terminal has the arguments that every
+update had before the screen existed, and the user answers zypper there. It is used when:
+
+1. the user presses "Choose in the terminal…", or has "Show the terminal while updating"
+   on in Settings;
+2. the check could not work out what the answers to a clash come to;
+3. a typed option such as `--dry-run` means that nothing is installed.
+
+In an update for the screen, "Show terminal" shows the same update in the terminal, and
+nothing else changes. With packages being kept, the update is always for the screen,
+because only `run-update --keep` holds them back.
+
+After an update that was followed in the terminal, the log stays under the list until
+Clear log. The choice waits for that, since there is no room for both. Until then the
+banner gives the reason for it, and Update now opens it (`Facts.why_choose`).
+
+### 3.3 After an update
+
+The check that follows an update takes about half a minute. A list from before the update
+would be wrong for that long if the user pressed Done, so
+`_forget_what_is_installed()` empties it, unless a package was skipped.
+
+The finished screen carries the restart offer. The dialog appears instead when the window
+is hidden, or when Settings clears the log as soon as the update finishes.
+
+### 3.4 Drawing
+
+The steps, marks and cards are painted from the palette of the desktop, so they follow a
+light or dark theme and the user's accent colour. The spinner runs at 60ms a frame, only
+while the screen is visible and something turns. Every fourth frame asks the runner for
+its state (`RunView.tick`), and parts that have not changed are left alone, so that a
+selection or a scroll position survives.
+
+## 4 Banner
 
 More than one thing can be true at once, so `decide()` joins the messages rather
 than letting one hide another. The main button belongs to the first message that
@@ -62,7 +125,11 @@ computer, the window's own text for everything else. `banner.decide()` sets
 lock and a missing snapshot plugin, and deliberately not for an unreachable
 source the update can get past, or a source the user switched off themselves.
 
-## 4 Failures of the app's own jobs
+The banner does not repeat what the update screen says (`Facts.choosing`, and
+`run_failure` while the screen is in its STOPPED state). While packages are being kept it
+says which and until when, with "Choose again" (`Do.CHOOSE`).
+
+## 5 Failures of the app's own jobs
 
 Failures of our own jobs are state, not a one-off banner. Because
 `MainWindow._render_banner()` rebuilds the whole banner from the status on every
@@ -75,12 +142,11 @@ failed run lost its own when the re-check after it came back. So
 orange. `_run_failure` also stops `closeEvent()` clearing the log on "on_close",
 since a failed run keeps its log whatever `RESET_AFTER_UPDATE` says.
 
-## 5 Greying the banner button
+## 6 Greying the banner button
 
 The primary banner button ("Wait for it and retry", "Switch X back on", "Restart
 now…", and, for `needs_decision` with nothing still wanted among the packages
-that would go, "Update now…", which calls
-`_on_update_clicked` since the terminal is where the question is answered) is
+that would go, "Update now…", which calls `_on_update_clicked`) is
 greyed out (`MainWindow._update_banner_button()`) while a check, an update or
 another source change is running: a check starts by itself as soon as an update
 finishes and holds zypp's lock for half a minute, and `zypper modifyrepo`
@@ -89,7 +155,7 @@ before trying again", which reads as the app being broken. `repos.set_enabled()`
 replaces that message for exit 7 anyway, since the systemd timer's check can
 hold the lock without the GUI knowing.
 
-## 6 Settings and preferences
+## 7 Settings and preferences
 
 The Settings dialog has three tabs: Checking, Updating and Appearance (tray icon
 and terminal). One page of all of it was taller than a small laptop's screen. A
@@ -104,7 +170,7 @@ dialog closes, turns them into one `termthemes.Appearance` with
 font metrics). The update list does not take it: it uses the system theme and
 fonts, and only the terminal follows the user's terminal appearance.
 
-## 7 Terminal themes
+## 8 Terminal themes
 
 A theme (`termthemes.py`, `konsole.py`) is a background, a text colour and the
 16 ANSI colours, by pyte's names (`ANSI_NAMES`; "brown" is yellow);

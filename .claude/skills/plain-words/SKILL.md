@@ -48,7 +48,9 @@ yet, which is not a finding.
    `QMessageBox` and `dialogs.ask()` or `dialogs.show_failure()` call,
    `_statusbar()` messages, the update notice, button labels and tooltips.
 4. `tumbleweed_updater/updatelist.py`: `KIND_TITLES`, `FIRMWARE_GROUP` and
-   `firmware_tooltip()`.
+   `firmware_tooltip()`. The update screen: `choices.py` (the cards, `during()`,
+   `keeping_text()`), `runscreen.py` (steps, group titles, headlines and notes),
+   `updatescreen.py` (`_IN_TERMINAL`) and `runview.py` (tooltips).
 5. `tumbleweed_updater/sources.py`: `NEEDS_A_DECISION`.
 6. `tumbleweed_updater/app.py`: `tray.showMessage()` notifications,
    `_confirm_leaving()` and the question about Plasma's update notifier

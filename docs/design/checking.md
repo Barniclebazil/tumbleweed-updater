@@ -10,7 +10,9 @@ notifications. How the banner is drawn is in [window.md](window.md).
 `helper/check` writes it; `app.py` watches it with `QFileSystemWatcher` and
 feeds it to the window via `MainWindow.apply_zypper_status()`. It also records
 the solver options the list was worked out with (`solver_args`, see
-[updating.md](updating.md)).
+[updating.md](updating.md)), and for a clash both answers (`settled`, `kept` and the
+fields beside them, see [choices.md](choices.md), section 2). `run-update --window` writes
+a second file, `plan.json`, in the same form.
 
 `sources.py` is pure/stdlib-only (no Qt) so the root helpers can import it.
 `parse_zypper_dup_xml()` parses `zypper --xmlout dup --dry-run` per
@@ -275,7 +277,7 @@ The two buttons are "Remind me tomorrow" and "Remind me in a week"
 (`BannerBox.tomorrow` and `BannerBox.week`). The banner has no other button for
 either case below, because there is nothing left to decide: the source is
 usually somebody else's server having a bad afternoon, and the solver's question
-can only be answered in the terminal. The two buttons are shown and hidden
+is answered on the update screen, which has the same two buttons. The two buttons are shown and hidden
 together by `Banner.put_off` (the reason, or None), and
 `MainWindow._put_off(days, reason)` stores the date through
 `SettingsStore.set_deferred_until()`. The reason is stored beside it, in
@@ -297,6 +299,9 @@ about a question that has turned up since. The stuck case and a failed check are
 never hidden, and neither is the Update button, which stays live
 (`_system_update_possible()`), so a question put off is a choice not to be
 nagged, not a way to lose the only place it can be answered.
+
+"Keep" on the update screen is not a deferral. It quietens one clash for a week, and the
+other updates are shown and counted as usual ([choices.md](choices.md), section 2.5).
 
 This exists for 2026-10-23, when Tumbleweed published Qt 6.12 before the rebuilt
 Kdenlive and FreeCAD: the dry run stopped at a question that only time would

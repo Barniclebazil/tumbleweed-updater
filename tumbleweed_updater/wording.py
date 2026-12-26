@@ -123,7 +123,7 @@ def question_text(z: ZypperResult) -> str:
     nobody has heard of and does not say whether anything uses them. So this
     says what installing everything would cost, whether that matters here, and
     which way to go. It never calls a removal safe, only unused by other
-    software, because that is all sources.explain_question() can know.
+    software, because that is all clash.explain() can know.
     """
     going, wanted, unused = z.would_remove, z.still_wanted, _unused(z)
     if not z.settled:

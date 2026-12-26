@@ -28,6 +28,15 @@ that changed a source without its own polkit action, putting back one an
 interrupted `run-update` had left off; no helper switches a source off any more,
 so nothing changes a source outside `helper/repos`.
 
+`run-update --window` with `--remove=`, `--switch=` or `--keep=` carries out what the user
+chose in the window, and `--remove=` is the one way `--force-resolution` reaches a real
+update ([choices.md](choices.md), section 2.3). A program that rides the cached
+authorisation of the update action could pass these options too. That gives it nothing
+new: it holds the terminal of `run-update` and could already answer zypper's own question
+there with the same result. The names have to be plain package names
+(`clash.VALID_NAME`), and the helper refuses to start unless a dry run does exactly what
+they say.
+
 `snapshots-manage`, `repos` and `remove-unneeded` (see [cleanup.md](cleanup.md))
 are plain `auth_admin`. For `repos` the
 reason is the `check` action above: it costs an active local session no

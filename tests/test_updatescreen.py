@@ -532,6 +532,18 @@ def test_a_hidden_window_still_asks_about_the_restart(desk, monkeypatch):
     assert desk.asked == ["Restart now?"]
 
 
+def test_a_finished_screen_that_goes_at_once_does_not_take_the_restart_with_it(
+    desk, monkeypatch
+):
+    monkeypatch.setattr(restart, "zypper_wants_restart", lambda: True)
+    w = desk.open(
+        dup_non_interactive=True, reboot_action="offer", reset_after_update="on_finish"
+    )
+    w._btn_update.click()
+    desk.to_the_end()
+    assert w._screen.mode is None and desk.asked == ["Restart now?"]
+
+
 def test_no_button_for_a_user_who_only_wants_to_be_told(desk, monkeypatch):
     monkeypatch.setattr(restart, "zypper_wants_restart", lambda: True)
     w = desk.open(dup_non_interactive=True, reboot_action="notify")

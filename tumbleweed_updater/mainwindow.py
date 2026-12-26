@@ -1220,7 +1220,7 @@ class MainWindow(QMainWindow):
         self._rechecking = True
         if "zypper" in done:
             self._forget_what_is_installed()
-        asked_by_screen = self._end_on_screen(ok, message, wants_restart)
+        self._end_on_screen(ok, message, wants_restart)
         if not ok:
             self._render_banner(self._deferral())
         # A run that failed keeps its log whatever the preference says: the
@@ -1234,8 +1234,10 @@ class MainWindow(QMainWindow):
             # Over the check's own note, which its moving bar repeats: this may
             # be the one place that says Stop left updates out.
             self._statusbar(message)
-        # Last, because it waits for an answer.
-        if wants_restart and not asked_by_screen:
+        # Last, because it waits for an answer. Not if the finished screen says
+        # it, but that may be gone already, and nobody sees a hidden window's.
+        told = self._screen.mode is Mode.FINISHED and self.isVisible()
+        if wants_restart and not told:
             self._handle_reboot_needed()
 
     def _forget_what_is_installed(self) -> None:
@@ -1252,12 +1254,11 @@ class MainWindow(QMainWindow):
             self._checked = ZypperResult(failed_repos=z.failed_repos)
         self._status.zypper = self._without_what_is_kept()
 
-    def _end_on_screen(self, ok: bool, message: str, wants_restart: bool) -> bool:
-        """What the update screen shows of an update that has ended. True if it
-        has told the user about the restart."""
+    def _end_on_screen(self, ok: bool, message: str, wants_restart: bool) -> None:
+        """What the update screen shows of an update that has ended."""
         screen, runner = self._screen, self._runner
         if screen.mode is not Mode.RUNNING:
-            return False
+            return
         if self._terminal_shown and not runner.for_the_window:
             # An update for the terminal, seen there: the log, under the list.
             screen.dismiss()
@@ -1265,8 +1266,6 @@ class MainWindow(QMainWindow):
             offer = wants_restart and self._settings.load().reboot_action == "offer"
             screen.finish(restart=wants_restart, offer_restart=offer)
             self._attention()
-            # Nobody sees the screen of a hidden window.
-            return self.isVisible()
         elif runner.changed or (runner.was_stopped and runner.nothing_installed):
             # Not a failure, so back to the list, and the banner says why.
             self._run_declined = True
@@ -1275,7 +1274,6 @@ class MainWindow(QMainWindow):
             nothing = runner.installed_nothing or runner.nothing_installed
             screen.stop(message, offer_terminal=nothing)
             self._attention()
-        return False
 
     def _attention(self) -> None:
         """Mark the window in the task manager if the user is elsewhere."""

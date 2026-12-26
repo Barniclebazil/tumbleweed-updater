@@ -11,9 +11,10 @@ file says, update it in the same piece of work.
 | Note | Subjects |
 |---|---|
 | [icons.md](docs/design/icons.md) | tray, window and launcher icons, the KWin transparency fault |
-| [updating.md](docs/design/updating.md) | `zypper dup` options, solver questions, stopping, PAGER, Flatpak and firmware steps, restart, terminal, saved logs, progress bar |
+| [updating.md](docs/design/updating.md) | `zypper dup` options, solver questions in the terminal, stopping, PAGER, Flatpak and firmware steps, restart, terminal, saved logs, progress bar |
 | [checking.md](docs/design/checking.md) | status file, package lock, slow servers, unreachable sources, deferral, notifications |
-| [window.md](docs/design/window.md) | module split, layout, banner, Settings, terminal themes |
+| [choices.md](docs/design/choices.md) | clashes between packages, every question an update can ask, what is recommended and why |
+| [window.md](docs/design/window.md) | module split, layout, update screen, banner, Settings, terminal themes |
 | [privileges.md](docs/design/privileges.md) | polkit actions, pkexec, snapshots |
 | [cleanup.md](docs/design/cleanup.md) | the Clean up window: finding, sorting and removing unneeded and orphaned packages |
 
@@ -61,13 +62,14 @@ tray.py   TrayIcon                  helper/check       zypper refresh + dry-run
 mainwindow.py  window + list        helper/run-update  dup, system Flatpaks, firmware
 terminal.py + pty_session.py        helper/set-interval systemd timer drop-in
 runner.py  command queue            helper/snapshots   list/compare via snapper
-                    │                           helper/snapshots-manage
+updatescreen.py  steps, choices     helper/snapshots-manage
                     │                              rollback/delete via snapper
                     │                           helper/repos       switch a source
                     │                              on/off (old button's way back)
                     │                           helper/remove-unneeded  zypper rm
                     │  writes                    │
                     └── reads ── /run/tumbleweed-updater/status.json ──┘
+                                 plan.json: what the update about to run will do
 ```
 
 | Module | What it does | Note |
@@ -77,13 +79,18 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
 | `wording.py` | Headlines, banner sentences and the terminal's introduction. | [window](docs/design/window.md) |
 | `banner.py`, `bannerbox.py` | `decide(Facts)` returns a `Banner`; `BannerBox` draws it. | [window](docs/design/window.md) |
 | `updatelist.py` | Rows of the update list and the group tickboxes. | [window](docs/design/window.md) |
+| `updatescreen.py` | The update screen: follows the runner, keeps the state and the user's answer. | [window](docs/design/window.md) |
+| `runscreen.py`, `runview.py` | What that screen shows (steps, list, headlines), and the widgets that draw it. | [window](docs/design/window.md) |
+| `clash.py` | Works out both answers to a clash, remove or keep, with dry runs. | [choices](docs/design/choices.md) |
+| `choices.py` | The recommended answer to a clash or a question, and the words for it. | [choices](docs/design/choices.md) |
+| `questions.py` | Recognises a question of zypper, Flatpak or fwupdmgr by its shape, in any language. | [choices](docs/design/choices.md) |
 | `settings.py`, `settingsdialog.py` | `Prefs` and `QSettings`; the dialog has Checking, Updating and Appearance tabs. | [window](docs/design/window.md) |
 | `termthemes.py`, `konsole.py` | Terminal themes, including "Same as Konsole". | [window](docs/design/window.md) |
 | `tray.py`, `icons.py` | Tray icon and menu; renders every icon from one SVG per style. | [icons](docs/design/icons.md) |
 | `runner.py` | Queue of update steps: zypper, Flatpak (system, user, unused runtimes), firmware. | [updating](docs/design/updating.md) |
 | `terminal.py`, `pty_session.py` | A real terminal (`pyte`) running each step on a PTY. | [updating](docs/design/updating.md) |
 | `runlog.py` | Saves each update run to a file, the last 20 of which are kept, and adds each clean-up to `removed-packages.log`. | [updating](docs/design/updating.md), [cleanup](docs/design/cleanup.md) |
-| `progress.py` | Reads zypper's package counters for the progress bar. | [updating](docs/design/updating.md) |
+| `progress.py`, `follow.py` | Read zypper's package counters for the progress bar, and the state of each package. | [updating](docs/design/updating.md) |
 | `restart.py` | Whether a restart is waiting: `/run/reboot-needed`, or the boot id for firmware. | [updating](docs/design/updating.md) |
 | `dupargs.py` | Allow-list of `zypper dup` options; `SOLVER_FLAGS` are those the check also takes. | [updating](docs/design/updating.md) |
 | `sources.py` | Parsers and checks for zypper, Flatpak and firmware. | [checking](docs/design/checking.md) |
@@ -107,7 +114,8 @@ Each of these can be broken without a test or an error showing it at once.
 1. `sources.py`, `statusfile.py`, `intervals.py`, `dupargs.py`, `paths.py`,
    `snapshots.py`, `packagekit.py`, `autostart.py`, `repos.py`, `progress.py`,
    `mirrorspeed.py`, `termthemes.py`, `konsole.py`, `runlog.py`, `restart.py`,
-   `leftovers.py`, `unneeded.py` and `wording.py` stay Qt-free. They are
+   `leftovers.py`, `unneeded.py`, `clash.py`, `choices.py`, `questions.py`,
+   `follow.py`, `runscreen.py` and `wording.py` stay Qt-free. They are
    imported by the root helpers, shared between GUI modules, or kept so to be
    testable without a display. Other GUI modules may import Qt freely.
 2. Every helper validates its own arguments. polkit pins the program's path,
@@ -119,7 +127,8 @@ Each of these can be broken without a test or an error showing it at once.
    `zypper --no-refresh dup`.
 5. `run-update` never kills zypper. zypper runs on a terminal of its own, gets
    one Ctrl-C only, and SIGHUP is ignored so an install outlives the app. Do not
-   use `subprocess.call()` for it, and do not offer a second Stop.
+   use `subprocess.call()` for it, and do not offer a second Stop. Its dry runs may
+   be ended: they change nothing.
 6. `PAGER` is at least four characters (`/usr/bin/cat`), in `helper/run-update`
    and `pty_session.py`. A shorter value crashes zypper after an install.
 7. Stop stays greyed out for the firmware step.
@@ -132,12 +141,16 @@ Each of these can be broken without a test or an error showing it at once.
     `Makefile`, `packaging/tumbleweed-updater.spec` and `paths.py`.
 12. The banner is rebuilt on every render. A message that must last is state on
     the window, passed to `banner.decide()`.
-13. `--force-resolution` is for the check's second dry run only
-    (`sources.explain_question()`). Never add it to `dupargs.py`: in a real
-    update it removes programs without asking.
+13. `--force-resolution` removes programs without asking. A real update gets it only
+    from `run-update --remove=`: the user chose to remove the packages the window
+    listed, and a dry run just before the update removes exactly those. Never add it
+    to `dupargs.py`. Everything else uses it in dry runs only (`clash.explain()`).
 14. `remove-unneeded` says yes to zypper only when its summary is the removal of
     exactly the packages asked for. zypper removes whatever uses a package along
     with it, unasked. Do not add `--non-interactive` there.
+15. The window answers "Continue?" by itself only while `UpdateRunner.plan_holds` and
+    the package lists are those of the plan. Do not read the words of a question,
+    which are translated. One that is not recognised goes to the terminal.
 
 ### Appearance (the user's decisions)
 
@@ -146,6 +159,9 @@ Each of these can be broken without a test or an error showing it at once.
 2. No dot on the updates icon. Do not put it back without asking.
 3. In the banner, orange means something is wrong with this computer. An
    unreachable source is not orange.
+4. An update is shown as "Steps and list", a clash is answered there, each answer has
+   an (i), and the terminal can be shown at any time. After "Keep", the same clash is
+   not raised for a week, but other updates are.
 
 ## Privilege model
 
