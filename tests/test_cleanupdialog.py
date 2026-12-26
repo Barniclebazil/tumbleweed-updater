@@ -1,12 +1,13 @@
 """The Clean up window: what ticking does, and what happens on removal."""
 
 import os
+from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 import shiboken6
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QSize, Qt, Signal
 from PySide6.QtWidgets import QApplication, QMainWindow
 
 from tumbleweed_updater import cleanupdialog as cd
@@ -208,7 +209,12 @@ def test_the_question_says_how_to_get_an_orphan_back(make, boxes, snapshots_ok, 
     assert dialog._privileged.calls == [["google-earth"]]
 
 
-def test_the_reasons_are_in_view(make):
+def test_the_reasons_are_in_view(make, monkeypatch):
+    # The window is never wider than the screen, and Qt's offscreen one is only
+    # 800 pixels wide. That is too narrow with the wide stand-in letters of a
+    # computer without fonts, such as GitHub's.
+    screen = SimpleNamespace(availableSize=lambda: QSize(1920, 1080))
+    monkeypatch.setattr(cd.CleanUpDialog, "screen", lambda _self: screen)
     dialog = make()
     dialog.show()
     QApplication.processEvents()
