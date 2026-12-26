@@ -19,7 +19,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 
 from . import leftovers, mirrorspeed, unneeded
-from .sources import SETTLE, ZypperResult, dry_run, removals
+from .sources import SETTLE, Action, Package, ZypperResult, dry_run, removals
 
 # How often keep() may find something more that has to stay. Two rounds settled
 # the clash it was written for, which held 31 packages back.
@@ -103,8 +103,11 @@ def keep(
     """
     pinned = set(names)
     for _ in range(MOST_ROUNDS):
-        with pins(sorted(pinned)) as env:
-            trial, xml_text = dry_run(solver_args, env={**env, "LC_ALL": "C"})
+        try:
+            with pins(sorted(pinned)) as env:
+                trial, xml_text = dry_run(solver_args, env={**env, "LC_ALL": "C"})
+        except OSError:
+            return None  # no room for the temporary files
         if trial.error:
             return None
         if trial.needs_decision:
@@ -122,13 +125,18 @@ def keep(
     return None
 
 
-def _obsoleting(names: list[str]) -> set[str]:
-    """The packages on offer that take the place of any of *names*."""
+def _obsoleting(going: list[Package]) -> set[tuple[str, str]]:
+    """The packages on offer, by name and version, that replace any of *going*.
+
+    Asked for with the installed version: xorg-x11-server replaces only
+    xorg-x11-driver-video older than 7.6_1, and by name alone zypper lists it for
+    every version (measured, 1.14.103)."""
     try:
         proc = subprocess.run(
             [
-                *("zypper", "--no-refresh", "--xmlout", "search"),
-                *("--obsoletes", "--match-exact", *names),
+                *("zypper", "--no-refresh", "--xmlout", "search", "--details"),
+                *("--obsoletes", "--match-exact"),
+                *(f"{p.name} = {p.old_version}" for p in going),
             ],
             capture_output=True,
             text=True,
@@ -138,16 +146,17 @@ def _obsoleting(names: list[str]) -> set[str]:
         root = ET.fromstring(proc.stdout)
     except (OSError, subprocess.SubprocessError, ET.ParseError):
         return set()
-    return {sol.get("name", "") for sol in root.iter("solvable")}
+    return {(s.get("name", ""), s.get("edition", "")) for s in root.iter("solvable")}
 
 
 def replaced(result: ZypperResult) -> list[str]:
     """Those of the removals in *result* that something going in replaces."""
-    going = removals(result.packages)
-    coming = {p.name for p in result.packages} - set(going)
+    going = [p for p in result.packages if p.action is Action.REMOVE]
+    coming = {(p.name, p.new_version) for p in result.packages if p.new_version}
     if not going or not coming or not _obsoleting(going) & coming:
         return []
-    return [name for name in going if _obsoleting([name]) & coming]
+    staying = {p.name for p in going if not _obsoleting([p]) & coming}
+    return [name for name in removals(going) if name not in staying]
 
 
 def _files(names: list[str]) -> dict[str, list[str]]:

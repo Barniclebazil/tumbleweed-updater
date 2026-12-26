@@ -288,3 +288,11 @@ def test_the_product_is_not_counted_as_a_package():
 def test_a_removal_gives_the_version_that_is_installed():
     removed = parse_zypper_dup_xml(SETTLED).packages[0]
     assert (removed.old_version, removed.new_version) == ("3.14-4.2", "")
+
+
+def test_the_package_lists_are_known_by_their_marks(tmp_path):
+    for source, mark in (("oss", "abc 1"), ("@System", "def 2")):
+        (tmp_path / source).mkdir()
+        (tmp_path / source / "cookie").write_text(mark + "\n")
+    assert sources.package_lists(str(tmp_path)) == "oss abc 1"
+    assert sources.package_lists(str(tmp_path / "nowhere")) == ""

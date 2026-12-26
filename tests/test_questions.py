@@ -29,7 +29,12 @@ CASES = [
     (UPGRADE + OK + GOT + "Abort, retry, ignore? [a/r/i/...? shows all options] (a): ", Kind.DOWNLOAD, 3),
     (UPGRADE + OK + GOT + "Unblock or discard? [e858/...? shows all options] (discard): ", Kind.DAMAGED, 1),
     (UPGRADE + OK + GOT + "Abort, retry, ignore? [a/r/i] (a): ", Kind.DOWNLOAD, 3),
-    (UPGRADE + OK + GOT + "Fortfahren? [ja/nein] (nein): ", Kind.SAME_FILE, 2),
+    (UPGRADE + OK + GOT + "File /usr/share/same\r\nFortfahren? [ja/nein] (nein): ", Kind.SAME_FILE, 2),
+    # Nothing to say what it is about.
+    (UPGRADE + OK + GOT + "Fortfahren? [ja/nein] (nein): ", Kind.OTHER, 2),
+    # Once the summary has been agreed to, it is not asked about again.
+    (UPGRADE + OK + "Abort, retry, ignore? [a/r/i] (a): ", Kind.DOWNLOAD, 3),
+    (UPGRADE + OK + GOT + "Trust the key? [r/t/a/?] (r): ", Kind.KEY, 3),
     (UPGRADE + OK + "File /usr/share/same\r\nContinue? [yes/no] (no): ", Kind.SAME_FILE, 2),
     (UPGRADE + OK + GOT + LAST + "Abbrechen, wiederholen, ignorieren? [a/w/i] (a): ", Kind.INSTALL, 3),
     (UPGRADE + OK + GOT + LAST + "View the notifications now? [y/n] (n): ", Kind.NOTES, 2),
@@ -95,6 +100,13 @@ def test_lines_are_counted_so_an_answer_is_noticed():
     assert listener.lines_read == before and listener.question() is None
     listener.feed(b"\r\n")
     assert listener.lines_read == before + 1
+
+
+def test_what_was_rubbed_out_in_the_terminal_is_not_there():
+    listener = _listen(UPGRADE + YES + "1x\b \b\b \b")
+    assert listener.question().kind is Kind.CONTINUE
+    listener.feed(b"#1\r\n")
+    assert listener.agreed
 
 
 def test_flatpak_and_firmware():

@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
@@ -44,8 +44,8 @@ from .mirrorspeed import ALLOW_SLOW_MIRRORS
 from .progress import Phase, ZypperProgress, describe, finishing_permille
 from .pty_session import PtySession
 from .questions import Kind, Listener, Question, by_number
-from .sources import Package
-from .statusfile import CHANGED, Plan, read_plan
+from .sources import Package, package_lists
+from .statusfile import CHANGED, GO, Plan, read_plan
 from .wording import names_text
 
 
@@ -60,6 +60,9 @@ _ZYPPER_GAVE_UP = 4
 # Everything is installed, but a package's own set-up script reported an error
 # (measured, 1.14.101).
 _SCRIPT_FAILED = 107
+
+# Ctrl-U: takes back what has been typed on the line so far.
+_ERASE_LINE = b"\x15"
 
 # How long the output has to rest at a question before it counts as one. zypper
 # writes a question in one go, so this only has to outlast a slow moment.
@@ -175,10 +178,15 @@ class UpdateRunner(QObject):
         self._second_look = False
         self._told_to_stop = False
         self._went_ahead = False  # past zypper's "Continue?"
+        self._outdated = False  # other package lists than the plan's
+        self._clashed = False  # zypper asked how to settle a clash
         # For the finished screen: packages left out because they could not be
         # installed, whether a set-up script failed, and whether packages had
         # something to say, which is in the terminal.
         self.skipped: list[str] = []
+        # What Flatpak and fwupdmgr were told, by step: after a "no" they end as
+        # if all had gone well.
+        self.replies: dict[str, set[str]] = {}
         self.script_failed = False
         self.notes = False
         # When each stage began, in order. The last entry is the current one.
@@ -192,7 +200,19 @@ class UpdateRunner(QObject):
     @property
     def changed(self) -> bool:
         """Nothing was installed, because it was no longer what was shown."""
-        return self.plan is not None and self.plan.outcome == CHANGED
+        return self._outdated or (self.plan is not None and self.plan.outcome == CHANGED)
+
+    @property
+    def plan_holds(self) -> bool:
+        """Whether zypper is doing what the plan says. If not, only its own
+        summary, in the terminal, tells what it will do."""
+        plan = self.plan
+        return (
+            plan is not None
+            and plan.outcome == GO
+            and plan.zypper.error is None
+            and not self._clashed
+        )
 
     @property
     def was_stopped(self) -> bool:
@@ -213,6 +233,21 @@ class UpdateRunner(QObject):
         return self._progress
 
     @property
+    def step_kind(self) -> str:
+        """Which step is running, or "" between updates."""
+        return self._step.kind if self._step is not None and self._running else ""
+
+    @property
+    def total_seconds(self) -> int:
+        """How long the whole update has taken, waiting for the user left out."""
+        return sum(self.seconds(s) for s in Stage if s is not Stage.CONFIRM)
+
+    @property
+    def minutes_ago(self) -> int:
+        """When it started, in whole minutes."""
+        return int((time.monotonic() - self._stages[0][1]) / 60) if self._stages else 0
+
+    @property
     def doing(self) -> str:
         """The helper's own heading for what it is doing now."""
         return self._listener.heading if self._listener else ""
@@ -220,6 +255,11 @@ class UpdateRunner(QObject):
     @property
     def stage(self) -> Stage | None:
         return self._stages[-1][0] if self._stages else None
+
+    @property
+    def last_stage(self) -> Stage | None:
+        """Where the update is, or where it was when it ended."""
+        return next((s for s, _began in reversed(self._stages) if s is not None), None)
 
     def seconds(self, stage: Stage) -> int:
         """How long *stage* has taken so far, over all the times it came up."""
@@ -429,12 +469,17 @@ class UpdateRunner(QObject):
             self.follower.skip_current()
             if self.follower.current is not None:
                 self.skipped.append(self.packages[self.follower.current].name)
-        self._told_to_stop = self._told_to_stop or stops
+        if self.question.kind in (Kind.FLATPAK, Kind.FIRMWARE):
+            self.replies.setdefault(self._step.kind, set()).add(text)
+        if stops:
+            self._told_to_stop = True
+            self._agree = False
         self._send(text)
         self._question_gone()
 
     def _send(self, text: str) -> None:
-        self._session.write(text.encode() + b"\n")
+        # Not together with half an answer that somebody typed in the terminal.
+        self._session.write(_ERASE_LINE + text.encode() + b"\n")
 
     def _question_gone(self) -> None:
         if self.question is not None:
@@ -455,11 +500,20 @@ class UpdateRunner(QObject):
             self._second_look = True
             self._quiet.start(_QUIET_LONGER_MS)
             return
-        if self._window and question.kind is Kind.CONTINUE and self._agree:
-            # Enter alone is zypper's own default, which is what "-y" gives. So
-            # nothing worse can come of it, should this be another question.
-            self._send("")
-            return
+        if question.kind is Kind.INSTALL and not self.follower.failed(question.words):
+            # A download between two packages ("--download as-needed"), say. The
+            # answers for a package that will not install do not fit.
+            question = replace(question, kind=Kind.OTHER)
+        if self._window and question.kind is Kind.CONTINUE and self.plan_holds:
+            if package_lists() != self.plan.lists:
+                self._outdated = True
+                self._send(by_number(2))  # no
+                return
+            if self._agree:
+                # Enter alone is zypper's own default, which is what "-y" gives.
+                self._send("")
+                return
+        self._clashed = self._clashed or question.kind is Kind.CLASH
         if self._window and question.kind is Kind.NOTES:
             self.notes = True
             self._send(by_number(1))
@@ -494,6 +548,8 @@ class UpdateRunner(QObject):
             return Stage.CONFIRM
         if self.question is not None and self.question.kind is Kind.INSTALL:
             return Stage.INSTALL
+        if self._outdated:
+            return Stage.READY
         phase = self._progress.snapshot.phase if self._progress else Phase.WAITING
         if phase is Phase.WAITING:
             agreed = self._went_ahead or (self._listener and self._listener.agreed)

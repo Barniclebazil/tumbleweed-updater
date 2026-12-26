@@ -18,6 +18,7 @@ as the user, from the GUI.
 
 from __future__ import annotations
 
+import glob
 import json
 import os
 import shutil
@@ -373,6 +374,9 @@ def parse_zypper_dup_xml(xml_text: str) -> ZypperResult:
     return result
 
 
+# Where zypper keeps the package lists of the software sources, ready to use.
+SOLV_CACHE = "/var/cache/zypp/solv"
+
 # zypper's documented exit code for "another process holds the zypp lock"
 # (e.g. PackageKit refreshing after NetworkManager reconnects post-resume).
 # Locale-independent — used only to decide whether to retry, never for
@@ -432,6 +436,26 @@ def dry_run(
 def check_zypper(solver_args: list[str] | None = None, timeout: int = 120) -> ZypperResult:
     """What an update would do now. See dry_run()."""
     return dry_run(solver_args, timeout)[0]
+
+
+def package_lists(folder: str = SOLV_CACHE) -> str:
+    """Which package lists zypper is working from, one line per source.
+
+    zypper keeps a "cookie" next to each, which is a checksum and a time that
+    change when the list does. The installed packages ("@System") are left out,
+    because any zypper run by root may write that one again.
+    """
+    lines = []
+    for path in sorted(glob.glob(os.path.join(folder, "*", "cookie"))):
+        source = os.path.basename(os.path.dirname(path))
+        if source.startswith("@"):
+            continue
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                lines.append(f"{source} {fh.read().strip()}")
+        except OSError:
+            lines.append(source)
+    return "\n".join(lines)
 
 
 # Lets zypper answer its own questions. Kept out of dupargs, so that no option

@@ -79,8 +79,13 @@ def unknown_args(tokens: list[str]) -> list[str]:
 
 
 def solver_args(tokens: list[str]) -> list[str]:
-    """Those of *tokens* that change which packages are picked, each once."""
-    return [t for t in dict.fromkeys(tokens) if t in SOLVER_FLAGS]
+    """Those of *tokens* that change which packages are picked, each once.
+
+    The last of two that are the same counts, so that one which contradicts
+    another keeps its place after it."""
+    return [
+        t for i, t in enumerate(tokens) if t in SOLVER_FLAGS and t not in tokens[i + 1 :]
+    ]
 
 
 def is_allowed(tokens: list[str]) -> bool:

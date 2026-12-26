@@ -528,6 +528,7 @@ def _plan(own: _Own, args: list[str]) -> tuple[statusfile.Plan, list[str], list[
             clash.explain(trial, solver)
         if not trial.needs_decision:
             # An error included: zypper says it better itself, in the terminal.
+            # The window then answers nothing by itself (UpdateRunner.plan_holds).
             return statusfile.Plan(statusfile.GO, trial, own.window), [], []
     nothing = sources.ZypperResult()
     return statusfile.Plan(statusfile.CHANGED, nothing, own.window), [], []
@@ -772,7 +773,11 @@ def _refresh_and_upgrade(args: list[str], own: _Own) -> int:
     pinned: list[str] = []
     if own.window:
         _heading("Working out the update")
+        # Before the dry runs. The window compares them once zypper has its own
+        # lock and asks "Continue?", when nothing can change them any more.
+        lists = sources.package_lists()
         plan, extra, pinned = _plan(own, args)
+        plan.lists = lists
         if _must_stop():
             raise _Stopped()
         statusfile.write_plan(plan)

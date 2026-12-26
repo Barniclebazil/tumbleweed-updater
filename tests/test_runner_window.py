@@ -33,6 +33,7 @@ def app():
 def _quick(monkeypatch):
     monkeypatch.setattr(runner_module, "_QUIET_MS", 60)
     monkeypatch.setattr(runner_module, "_QUIET_LONGER_MS", 120)
+    monkeypatch.setattr(runner_module, "package_lists", lambda: "oss 1")
 
 
 def _wait(pred, timeout=5000):
@@ -47,7 +48,8 @@ def _wait(pred, timeout=5000):
 
 
 class Run:
-    def __init__(self, monkeypatch, script, *, kind="zypper", plan=GO, more=(), **options):
+    def __init__(self, monkeypatch, script, *, kind="zypper", plan=GO, more=(), lists="oss 1",
+                 error=None, **options):
         self.term = TerminalWidget()
         self.runner = UpdateRunner(self.term)
         self.questions, self.answered, self.plans, self.results = [], [], [], []
@@ -55,7 +57,8 @@ class Run:
         self.runner.answered.connect(lambda: self.answered.append(True))
         self.runner.planned.connect(self.plans.append)
         self.runner.finished.connect(lambda ok, text: self.results.append((ok, text)))
-        found = Plan(plan, ZypperResult(packages=[OTHER, LIB]), "5")
+        zypper = ZypperResult(packages=[OTHER, LIB], error=error)
+        found = Plan(plan, zypper, "5", lists)
         monkeypatch.setattr(
             runner_module, "read_plan", lambda run: found if run == "5" else None
         )
@@ -101,7 +104,7 @@ def test_an_answer_typed_in_the_terminal_counts_too(app, monkeypatch):
 def test_a_package_that_fails_can_be_left_out(app, monkeypatch):
     fails = (
         "while :; do printf '(1/2) Installing: other-2-1.noarch ...[error]\\n"
-        "Abort, retry, ignore? [a/r/i] (a): '; read a; [ \"$a\" = '#3' ] && break; done\n"
+        "Installation of other-2-1.noarch failed:\\nAbort, retry, ignore? [a/r/i] (a): '; read a; [ \"$a\" = '#3' ] && break; done\n"
         "echo '(2/2) Installing: lib-2-1.noarch ...[done]'; exit 107"
     )
     run = Run(monkeypatch, HEADING + CONTINUE + fails, agree=True)
@@ -132,6 +135,49 @@ def test_notes_from_packages_are_shown_in_the_terminal(app, monkeypatch):
     run = Run(monkeypatch, HEADING + CONTINUE + notes, agree=True)
     assert run.end()[0] and run.runner.notes and not run.questions
     assert "got <#1>" in run.term.buffer_text()
+
+
+def test_other_package_lists_than_the_plan_s_stop_it(app, monkeypatch):
+    """A scheduled check may fetch new ones just before zypper starts."""
+    for agree in (True, False):
+        run = Run(monkeypatch, HEADING + CONTINUE + "exit 4", agree=agree, lists="oss 0")
+        ok, text = run.end()
+        assert not ok and "have changed" in text and not run.questions
+        assert run.runner.changed and "got <#2>" in run.term.buffer_text()
+
+
+def test_nothing_is_agreed_to_when_the_plan_could_not_be_worked_out(app, monkeypatch):
+    run = Run(monkeypatch, HEADING + CONTINUE, agree=True, error="zypper timed out")
+    assert _wait(lambda: run.questions)
+    assert run.questions[0].kind is Kind.CONTINUE and not run.runner.plan_holds
+    run.runner.answer("y")
+    assert run.end()[0]
+
+
+def test_nothing_is_agreed_to_once_zypper_has_asked_about_a_clash(app, monkeypatch):
+    clash = "printf 'Choose [1/2/c/d/?] (c): '; read a; echo \"chose <$a>\"\n"
+    run = Run(monkeypatch, HEADING + clash + CONTINUE, agree=True)
+    assert _wait(lambda: len(run.questions) == 1)
+    assert run.questions[0].kind is Kind.CLASH
+    # Half an answer in the terminal is not sent along with the window's.
+    run.runner._session.write(b"1")
+    assert _wait(lambda: "(c): 1" in run.term.buffer_text())
+    run.runner.answer("", stops=True)
+    assert _wait(lambda: len(run.questions) == 2)
+    assert "chose <>" in run.term.buffer_text()
+    assert run.questions[1].kind is Kind.CONTINUE and not run.runner.plan_holds
+
+
+def test_a_download_that_fails_between_packages_is_left_to_the_terminal(app, monkeypatch):
+    fails = (
+        "echo '(1/2) Installing: other-2-1.noarch ...[done]'\n"
+        "printf 'File lib-2-1.noarch.rpm not found\\nAbort, retry, ignore? [a/r/i] (a): '; read a"
+    )
+    run = Run(monkeypatch, HEADING + CONTINUE + fails, agree=True)
+    assert _wait(lambda: run.questions)
+    assert run.questions[0].kind is Kind.OTHER
+    run.runner.answer("#3")
+    assert run.end()[0] and run.runner.skipped == []
 
 
 def test_an_update_that_changed_is_not_a_failure_of_zypper(app, monkeypatch):

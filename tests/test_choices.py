@@ -43,6 +43,7 @@ def test_unused_leftovers_go_and_the_command_is_named_on_the_card():
         "have. 3.1 MB to download."
     )
     assert "a week" in " ".join(keep.info)
+    assert "1 package is updated. None of the updates needs" in " ".join(keep.info)
 
 
 def test_something_in_use_is_kept_and_comes_first():
@@ -94,7 +95,7 @@ def test_one_of_each_reads_as_one():
     assert remove.title == "Remove it and install everything"
     assert remove.text.startswith("1 package is removed and 1 is updated.")
     assert keep.title == "Keep it and wait"
-    assert keep.text == "Nothing is updated. 1 other stays at the version you have."
+    assert keep.text == "Nothing is updated. 1 package stays at the version you have."
     assert "The update is installed" in " ".join(remove.info)
 
 

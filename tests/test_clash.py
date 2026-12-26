@@ -41,7 +41,8 @@ class Zypper:
     def __init__(self):
         self.calls = []
         self.dup = lambda argv, pinned: _summary()
-        self.obsoleting = {}  # a package going in, and what it replaces
+        # A package on offer and its version, and what it replaces: "old = 1-1".
+        self.obsoleting = {}
         self.files = {}
 
     def run(self, argv, **kw):
@@ -54,8 +55,8 @@ class Zypper:
         elif "search" in argv:
             asked = set(argv[argv.index("--match-exact") + 1 :])
             text = "<stream>" + "".join(
-                f'<solvable name="{new}"/>'
-                for new, old in self.obsoleting.items()
+                f'<solvable name="{new}" edition="{version}"/>'
+                for (new, version), old in self.obsoleting.items()
                 if old in asked
             ) + "</stream>"
         else:
@@ -195,10 +196,33 @@ def test_a_removal_of_something_unused_is_just_listed(zypper):
 
 def test_a_package_replaced_under_another_name_is_no_question(zypper):
     zypper.dup = lambda *_: _summary(to_install=["steam-new"], to_remove=["steam"])
-    zypper.obsoleting["steam-new"] = "steam"
+    zypper.obsoleting["steam-new", "2-1"] = "steam = 1-1"
     z = check_zypper()
     clash.explain(z)
     assert not z.needs_decision and z.replaced == ["steam"]
+
+
+@pytest.mark.parametrize(
+    "offer, old",
+    [
+        (("steam-new", "2-1"), "steam = 0-1"),  # replaces older ones only
+        (("steam-new", "1-1"), "steam = 1-1"),  # it is another version that does
+    ],
+)
+def test_a_replacement_has_to_be_for_this_version(zypper, offer, old):
+    zypper.dup = lambda *_: _summary(to_install=["steam-new"], to_remove=["steam"])
+    zypper.obsoleting[offer] = old
+    z = check_zypper()
+    clash.explain(z)
+    assert z.needs_decision and z.replaced == [] and z.would_remove == ["steam"]
+
+
+def test_no_room_for_the_pins_means_no_answer(zypper, monkeypatch):
+    def full(*_a, **_k):
+        raise OSError("no space left")
+
+    monkeypatch.setattr(clash.tempfile, "mkdtemp", full)
+    assert clash.keep(["prog"]) is None
 
 
 def test_another_supplier_is_a_question_unless_settings_allow_it(zypper):

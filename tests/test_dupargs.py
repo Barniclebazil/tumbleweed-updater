@@ -293,3 +293,9 @@ def test_the_check_helper_path_covers_installed_and_checkout():
     installed copy, or the other way round."""
     assert helper_run_update._OUR_CHECK
     assert all(p.endswith("check") for p in helper_run_update._OUR_CHECK)
+
+
+def test_the_dry_run_gets_contradicting_options_in_the_order_of_the_update():
+    yes, no = "--allow-vendor-change", "--no-allow-vendor-change"
+    assert dupargs.solver_args([yes, no, "-y", yes]) == [no, yes]
+    assert dupargs.solver_args([yes, no]) == [yes, no]

@@ -221,6 +221,8 @@ class Plan:
     # The update it is for, as the window numbered it (run-update --window=N),
     # so that an old file is never taken for this run's.
     run: str = ""
+    # The package lists it was worked out from (sources.package_lists).
+    lists: str = ""
 
 
 def write_plan(plan: Plan, path: str = PLAN_FILE) -> None:
@@ -229,6 +231,7 @@ def write_plan(plan: Plan, path: str = PLAN_FILE) -> None:
         "schema": SCHEMA,
         "run": plan.run,
         "outcome": plan.outcome,
+        "lists": plan.lists,
         "zypper": _zypper_out(plan.zypper),
     }
     try:
@@ -244,7 +247,8 @@ def read_plan(run: str, path: str = PLAN_FILE) -> Plan | None:
             data = json.load(fh)
         if data["run"] != run:
             return None
-        return Plan(str(data["outcome"]), _zypper_in(data["zypper"]), run)
+        zypper = _zypper_in(data["zypper"])
+        return Plan(str(data["outcome"]), zypper, run, str(data.get("lists", "")))
     except Exception:
         return None
 

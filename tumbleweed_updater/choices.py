@@ -83,14 +83,19 @@ def outcome_text(
     gone, updated, added = tally(packages, replaced)
     if not (gone or updated or added):
         return "Nothing is updated."
-    parts = [] if gone else ["nothing is removed"]
-    kinds = ((gone, "removed"), (updated, "updated"), (added, "added"))
-    for i, (n, word) in enumerate((n, word) for n, word in kinds if n):
-        subject = str(n) if i else count(n, "package")
-        parts.append(f"{subject} {'is' if n == 1 else 'are'} {word}")
-    text = " and ".join([", ".join(parts[:-1]), parts[-1]] if len(parts) > 1 else parts)
-    text = f"{text[0].upper()}{text[1:]}."
+    text = _counted(gone, updated, added)
+    text = f"{text}." if gone else f"Nothing is removed and {text}."
     return f"{text} {size_text(download)} to download." if download else text
+
+
+def _counted(gone: int, updated: int, added: int) -> str:
+    """ "2 packages are removed, 38 are updated and 1 is added" """
+    parts = []
+    for n, word in ((gone, "removed"), (updated, "updated"), (added, "added")):
+        if n:
+            subject = str(n) if parts else count(n, "package")
+            parts.append(f"{subject} {'is' if n == 1 else 'are'} {word}")
+    return " and ".join([", ".join(parts[:-1]), parts[-1]] if len(parts) > 1 else parts)
 
 
 def _change_supplier(names: list[str]) -> str:
@@ -222,7 +227,11 @@ def _keep(z: ZypperResult, suggested: bool) -> Option:
         title = f"Keep {what} and wait"
     text = outcome_text(kept, z.kept_download, z.replaced)
     if held:
-        others = "1 other stays" if len(held) == 1 else f"{len(held)} others stay"
+        n, one = len(held), len(held) == 1
+        if kept:
+            others = "1 other stays" if one else f"{n} others stay"
+        else:
+            others = f"{count(n, 'package')} {'stays' if one else 'stay'}"
         first, _, download = text.partition(". ")
         text = f"{first.rstrip('.')}. {others} at the version you have."
         if download:
@@ -230,10 +239,9 @@ def _keep(z: ZypperResult, suggested: bool) -> Option:
     stays = "stays, and works as it does" if len(stake) == 1 else "stay, and work as they do"
     info = [f"{names_text(stake)} {stays} now."]
     if kept:
-        n = len(kept)
+        _gone, updated, added = tally(kept, z.replaced)
         info.append(
-            f"{count(n, 'package')} {'is' if n == 1 else 'are'} updated. "
-            "None of the updates needs anything removed."
+            f"{_counted(0, updated, added)}. None of the updates needs anything removed."
         )
     if held:
         one = len(held) == 1

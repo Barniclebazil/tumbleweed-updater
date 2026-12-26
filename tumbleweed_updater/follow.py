@@ -72,7 +72,8 @@ class PackageFollower:
         self.current: int | None = None
         # Bytes, as the download counts them. 0 while that is not known.
         self.got = self.need = self.speed = 0
-        self._places = {_full_name(p).encode(): i for i, p in enumerate(packages)}
+        self._names = [_full_name(p) for p in packages]
+        self._places = {name.encode(): i for i, name in enumerate(self._names)}
         self._tail = b""
 
     def feed(self, data: bytes) -> None:
@@ -82,6 +83,17 @@ class PackageFollower:
         # package's state only ever moves on.
         for piece in pieces:
             self._read_line(_ESCAPE.sub(b"", piece))
+
+    def failed(self, words: str) -> bool:
+        """Whether *words*, up to a question, say that the current package could
+        not go in or out: they name it after its own line. A download that fails
+        between two packages names another."""
+        if self.current is None:
+            return False
+        after = []
+        for line in words.splitlines():
+            after = [] if _INSTALL.match(line.encode()) else [*after, line]
+        return self._names[self.current] in "\n".join(after)
 
     def skip_current(self) -> None:
         """The package that failed is being left out, as the user chose."""

@@ -54,7 +54,7 @@ def by_number(n: int) -> str:
 
 _ZYPPER = re.compile(r"\[([^\[\]]+)\] \(([^()]+)\): ?$")
 # The same with the answer after it, once Enter has been pressed.
-_ANSWERED = re.compile(r"\[([^\[\]]+)\] \(([^()]+)\): ?\S*$")
+_ANSWERED = re.compile(r"\[([^\[\]]+)\] \(([^()]+)\): ?(\S*)$")
 _YES_NO = {
     "flatpak": (Kind.FLATPAK, re.compile(r"\[Y/n\]: ?$")),
     "firmware": (Kind.FIRMWARE, re.compile(r"\[(Y\|n|y\|N)\]: ?$")),
@@ -74,9 +74,24 @@ _MOST_WORDS = 400  # lines
 _PENDING_LIMIT = 65536
 
 
+def _rubbed_out(part: bytes) -> bytes:
+    """*part* once its backspaces, which typing in the terminal gives, are done."""
+    if b"\b" not in part:
+        return part
+    shown: list[int] = []
+    for byte in part:
+        if byte != 8:
+            shown.append(byte)
+        elif shown:
+            shown.pop()
+    return bytes(shown)
+
+
 def _text(raw: bytes) -> str:
     """What a line that may have been redrawn says now."""
-    parts = [_CONTROL.sub(b"", _ESCAPE.sub(b"", p)) for p in raw.split(b"\r")]
+    parts = [
+        _CONTROL.sub(b"", _rubbed_out(_ESCAPE.sub(b"", p))) for p in raw.split(b"\r")
+    ]
     shown = [p for p in parts if p.strip()]
     return shown[-1].decode("utf-8", "replace") if shown else ""
 
@@ -126,7 +141,9 @@ class Listener:
             return bool(_YES_NO_ANSWERED.search(line))
         match = _ANSWERED.search(line)
         if match and self._zypper(match) is Kind.CONTINUE:
-            self._agreed = True
+            # "v" and the like show more, and then zypper asks again.
+            yes, given = _answers(match)[0], match[3]
+            self._agreed = given in ("", by_number(1)) or given.lower().startswith(yes)
         return bool(match)
 
     def question(self) -> Question | None:
@@ -152,9 +169,11 @@ class Listener:
         last = bool(answers) and default == answers[-1]
         if any(a.isdigit() for a in answers) and not first:
             return Kind.CLASH
+        # Only the question about a key has a bare "?" among its answers. The
+        # others with more to them say so in words, "...? shows all options".
+        if "?" in match[1].split("/"):
+            return Kind.KEY if first and len(answers) in (2, 3) else Kind.OTHER
         if not self._upgrading:
-            if more and first and len(answers) in (2, 3):
-                return Kind.KEY
             if not more and last and len(answers) == 2:
                 return Kind.UNVERIFIED
             return Kind.OTHER
@@ -165,16 +184,19 @@ class Listener:
         if len(answers) == 3 and first:
             if installing:
                 return Kind.INSTALL
-            # A failed download has the same shape, and comes after a counter.
-            return Kind.CONTINUE if phase is Phase.WAITING else Kind.DOWNLOAD
+            # A failed download has the same shape. It comes after a counter,
+            # and in any case after the summary has been agreed to.
+            if phase is Phase.WAITING and not self._agreed:
+                return Kind.CONTINUE
+            return Kind.DOWNLOAD
         if len(answers) == 2 and last and not more:
             if phase is Phase.FINISHING:
                 return Kind.NOTES
             if installing or not self._agreed:
                 return Kind.OTHER
-            if phase is Phase.WAITING and not _FILE.search("\n".join(self._lines)):
-                return Kind.LICENCE
-            return Kind.SAME_FILE
+            if _FILE.search("\n".join(self._lines)):
+                return Kind.SAME_FILE
+            return Kind.LICENCE if phase is Phase.WAITING else Kind.OTHER
         return Kind.OTHER
 
 
