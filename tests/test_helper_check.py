@@ -323,7 +323,8 @@ def test_a_check_runs_as_usual_for_anybody_elses_lock(monkeypatch, main_env):
 
 def test_the_upgrade_helper_path_covers_installed_and_checkout():
     assert helper_check._OUR_UPGRADE
-    assert all(p.endswith("run-update") for p in helper_check._OUR_UPGRADE)
+    names = {p.rsplit("/", 1)[1] for p in helper_check._OUR_UPGRADE}
+    assert names == {"run-update", "remove-unneeded"}
 
 
 # --- Skipping slow download servers -----------------------------------------

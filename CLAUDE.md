@@ -15,6 +15,7 @@ file says, update it in the same piece of work.
 | [checking.md](docs/design/checking.md) | status file, package lock, slow servers, unreachable sources, deferral, notifications |
 | [window.md](docs/design/window.md) | module split, layout, banner, Settings, terminal themes |
 | [privileges.md](docs/design/privileges.md) | polkit actions, pkexec, snapshots |
+| [cleanup.md](docs/design/cleanup.md) | the Clean up window: finding, sorting and removing unneeded packages |
 
 ## What this is
 
@@ -64,6 +65,7 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
                     │                              rollback/delete via snapper
                     │                           helper/repos       switch a source
                     │                              on/off (old button's way back)
+                    │                           helper/remove-unneeded  zypper rm
                     │  writes                    │
                     └── reads ── /run/tumbleweed-updater/status.json ──┘
 ```
@@ -94,6 +96,7 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
 | `autostart.py` | The app's autostart entry and the switch for Plasma's update notifier. | [checking](docs/design/checking.md) |
 | `privileged.py` | Runs the helpers through `pkexec` and explains its failures. | [privileges](docs/design/privileges.md) |
 | `snapshots.py`, `snapshotsdialog.py` | List, compare, roll back and delete snapper snapshots. | [privileges](docs/design/privileges.md) |
+| `unneeded.py`, `cleanupdialog.py` | Find, sort and remove packages that nothing needs any more. | [cleanup](docs/design/cleanup.md) |
 
 ## Hard rules
 
@@ -104,9 +107,9 @@ Each of these can be broken without a test or an error showing it at once.
 1. `sources.py`, `statusfile.py`, `intervals.py`, `dupargs.py`, `paths.py`,
    `snapshots.py`, `packagekit.py`, `autostart.py`, `repos.py`, `progress.py`,
    `mirrorspeed.py`, `termthemes.py`, `konsole.py`, `runlog.py`, `restart.py`,
-   `leftovers.py` and `wording.py` stay Qt-free. They are imported by the root
-   helpers, shared between GUI modules, or kept so to be testable without a
-   display. Other GUI modules may import Qt freely.
+   `leftovers.py`, `unneeded.py` and `wording.py` stay Qt-free. They are
+   imported by the root helpers, shared between GUI modules, or kept so to be
+   testable without a display. Other GUI modules may import Qt freely.
 2. Every helper validates its own arguments. polkit pins the program's path,
    never its argv, and an authorisation can stay cached for minutes.
 3. Never pass `-y` to `fwupdmgr`: it also agrees to send a hardware report. It also
@@ -132,6 +135,9 @@ Each of these can be broken without a test or an error showing it at once.
 13. `--force-resolution` is for the check's second dry run only
     (`sources.explain_question()`). Never add it to `dupargs.py`: in a real
     update it removes programs without asking.
+14. `remove-unneeded` says yes to zypper only when its summary is the removal of
+    exactly the packages asked for. zypper removes whatever uses a package along
+    with it, unasked. Do not add `--non-interactive` there.
 
 ### Appearance (the user's decisions)
 
@@ -148,10 +154,10 @@ Each of these can be broken without a test or an error showing it at once.
 2. Elevation is `pkexec <helper>`, matched to a custom polkit action by path in
    `data/org.opensuse.tumbleweedupdater.policy`.
 3. `run-update`, `set-interval` and `snapshots` are `auth_admin_keep`.
-   `snapshots-manage` and `repos` are plain `auth_admin`, so that nothing cached
-   can destroy a snapshot or change a source.
+   `snapshots-manage`, `repos` and `remove-unneeded` are plain `auth_admin`, so
+   that nothing cached can destroy a snapshot, change a source or remove software.
 4. `pkexec` only runs root-owned helpers, so from a bare checkout "Check now",
-   "Update now" and "Snapshots…" fail until `make install`.
+   "Update now", "Snapshots…" and removing in "Clean up…" fail until `make install`.
 5. The pre and post snapshots around an update come from `snapper-zypp-plugin`,
    not from this app.
 

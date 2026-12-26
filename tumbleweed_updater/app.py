@@ -326,6 +326,15 @@ class Application:
         The system update carries on without the app (helper/run-update). The
         other steps are not known to, so nothing is promised for them.
         """
+        if self.window.removal_active:
+            # The Clean up window stays open until it can say how it went, and
+            # Qt does not quit while a window refuses to close.
+            dialogs.show_failure(
+                self.window,
+                "Packages are being removed",
+                "Wait until the packages have been removed, then try again.",
+            )
+            return False
         if not self.window.runner_active:
             return True
         if self.window.run_outlives_the_app:

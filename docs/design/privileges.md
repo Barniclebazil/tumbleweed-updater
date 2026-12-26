@@ -28,7 +28,8 @@ that changed a source without its own polkit action, putting back one an
 interrupted `run-update` had left off; no helper switches a source off any more,
 so nothing changes a source outside `helper/repos`.
 
-`snapshots-manage` and `repos` are both plain `auth_admin`. For `repos` the
+`snapshots-manage`, `repos` and `remove-unneeded` (see [cleanup.md](cleanup.md))
+are plain `auth_admin`. For `repos` the
 reason is the `check` action above: it costs an active local session no
 authentication at all, so a source change must not be able to ride anything
 cached. Reading the source list is not a helper at all: `zypper repos` works

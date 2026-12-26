@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 from . import APP_NAME, __version__, dialogs, restart, updatelist, wording
 from .banner import Banner, Do, Facts, decide, question_put_off
 from .bannerbox import BannerBox
+from .cleanupdialog import CleanUpDialog
 from .icons import error_icon, idle_icon, updates_icon, window_icon
 from .konsole import watched_paths as konsole_paths
 from .privileged import is_plain, session_is_active
@@ -53,7 +54,7 @@ from .statusfile import read as read_status
 from .termthemes import KONSOLE, Appearance
 from .terminal import TerminalWidget
 from .tray import TrayState
-from .workers import FirmwareChecker, FlatpakChecker, LockWaiter
+from .workers import FirmwareChecker, FlatpakChecker, LockWaiter, UnneededFinder
 
 # The mark beside the headline, in pixels: about the height of the headline and
 # the line under it together.
@@ -128,6 +129,7 @@ class MainWindow(QMainWindow):
         self._flatpak = FlatpakChecker(self)
         self._flatpak.finished.connect(self._on_flatpak_result)
         self._firmware = FirmwareChecker(self)
+        self._unneeded = UnneededFinder(self)
         self._firmware.finished.connect(self._on_firmware_result)
         # Whether the run in progress installs firmware that takes effect
         # only after a restart. Set when the run starts, from the list the
@@ -355,6 +357,8 @@ class MainWindow(QMainWindow):
         settings_act.triggered.connect(self.open_settings)
         snapshots_act = QAction("Snapshots…", self)
         snapshots_act.triggered.connect(self._open_snapshots)
+        cleanup_act = QAction("Clean up…", self)
+        cleanup_act.triggered.connect(self._open_cleanup)
         # No ellipsis: it opens a folder and asks for nothing.
         logs_act = QAction("Saved update logs", self)
         logs_act.triggered.connect(self._open_logs)
@@ -372,6 +376,7 @@ class MainWindow(QMainWindow):
         # What you do first, then how the app behaves, then about and quit,
         # the order KDE apps use.
         menu.addAction(snapshots_act)
+        menu.addAction(cleanup_act)
         menu.addAction(logs_act)
         menu.addAction(settings_act)
         menu.addSeparator()
@@ -495,6 +500,10 @@ class MainWindow(QMainWindow):
         return self._runner.is_running
 
     @property
+    def removal_active(self) -> bool:
+        return self._privileged.removal_running
+
+    @property
     def run_outlives_the_app(self) -> bool:
         return self._runner.outlives_the_app
 
@@ -518,7 +527,11 @@ class MainWindow(QMainWindow):
         self._start_check(clear_deferral=True)
 
     def _start_check(self, clear_deferral: bool) -> None:
-        if self._privileged.check_running or self._runner.is_running:
+        if (
+            self._privileged.check_running
+            or self._privileged.removal_running
+            or self._runner.is_running
+        ):
             return
         # Asking for a check is the plain opposite of putting one off. Nearly
         # every route clears it outright: the window's own button, the tray
@@ -1355,6 +1368,8 @@ class MainWindow(QMainWindow):
             return "An update is already running."
         if self._privileged.repos_running:
             return "Still changing a software source\u2026"
+        if self._privileged.removal_running:
+            return "Still removing packages\u2026"
         return "Still checking for updates\u2026"
 
     def _visible_total(self) -> int:
@@ -1371,6 +1386,7 @@ class MainWindow(QMainWindow):
         return (
             self._privileged.check_running
             or self._privileged.repos_running
+            or self._privileged.removal_running
             or self._runner.is_running
         )
 
@@ -1431,6 +1447,21 @@ class MainWindow(QMainWindow):
         # These options change what an update would install, so the list no
         # longer answers for it.
         if solver_args_from_prefs(p) != solver_args_from_prefs(before):
+            self._start_check(clear_deferral=False)
+
+    # -- clean up ---------------------------------------------------------- #
+
+    def _open_cleanup(self) -> None:
+        dlg = CleanUpDialog(
+            self._privileged,
+            self._unneeded,
+            self._busy_with_the_package_system,
+            self._status.snapshots_ok,
+            self,
+        )
+        dlg.exec()
+        # A removal can settle or change what an update would do.
+        if dlg.changed:
             self._start_check(clear_deferral=False)
 
     # -- snapshots --------------------------------------------------------- #

@@ -152,3 +152,37 @@ def test_run_check_passes_the_options_that_change_the_list(runner, monkeypatch):
     )
     # The helper takes its own option first and no other order.
     assert seen[0][1:] == ["--allow-slow-mirrors", "--allow-vendor-change"]
+
+
+def _stand_in(tmp_path, monkeypatch, script):
+    fake = tmp_path / "pkexec"
+    fake.write_text("#!/bin/sh\n" + script)
+    fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}/usr/bin{os.pathsep}/bin")
+
+
+def test_a_killed_helper_is_not_called_nothing_changed(runner, monkeypatch, tmp_path):
+    """pkexec becomes the helper, so it may have been half way through."""
+    _stand_in(tmp_path, monkeypatch, "kill -KILL $$\n")
+    results = []
+    runner.removalFinished.connect(lambda ok, msg: results.append((ok, msg)))
+
+    assert runner.remove_unneeded(["one"])
+    assert _wait(lambda: results != [])
+    assert results == [(False, privileged.HELPER_FAILED)]
+
+
+def test_one_removal_at_a_time_and_the_names_reach_the_helper(
+    runner, monkeypatch, tmp_path
+):
+    _stand_in(tmp_path, monkeypatch, f'echo "$@" >> "{tmp_path}/calls"\n')
+    results = []
+    runner.removalFinished.connect(lambda ok, msg: results.append((ok, msg)))
+
+    assert runner.remove_unneeded(["one", "two"])
+    assert runner.removal_running
+    assert not runner.remove_unneeded(["three"])
+    assert _wait(lambda: results != [])
+    assert results == [(True, "")] and not runner.removal_running
+    helper, *names = (tmp_path / "calls").read_text().split()
+    assert helper.endswith("/remove-unneeded") and names == ["one", "two"]

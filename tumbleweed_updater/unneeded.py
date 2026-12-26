@@ -1,0 +1,492 @@
+"""Packages that nothing on this computer needs any more, and removing them.
+
+``zypper packages --unneeded`` names the packages zypper installed because
+something else needed them, and that nothing needs now. It works without a
+password, so the Clean up window calls :func:`find` itself.
+``helper/remove-unneeded`` calls it again as root, and refuses any package that
+is not in its own answer. Qt-free, because both import it.
+
+Nobody can tell from here what a person uses. So everything that shows a sign
+of being there for a person, or for something the package database cannot see,
+goes in a second group with the reason beside it (:class:`Why`). See
+docs/design/cleanup.md.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import os
+import re
+import signal
+import subprocess
+import termios
+from dataclasses import dataclass, field
+from enum import Enum
+
+from . import leftovers
+from .repos import LOCKED_MESSAGE
+from .sources import ZYPPER_EXIT_ZYPP_LOCKED, Action, parse_zypper_dup_xml
+
+
+class Why(Enum):
+    """The sign that a package may be wanted. The first that fits is given."""
+
+    IN_MENU = "menu"
+    COMMAND = "command"  # detail: the command
+    SERVICE = "service"
+    GOES_WITH = "goes with"  # detail: the staying package it belongs to
+    ADDED_FOR = "added for"  # something that is no package, or is gone
+    OTHER_FILES = "other files"
+    NEEDED_BY = "needed by"  # detail: the doubtful package that uses it
+    ADDED_TO = "added to"  # detail: the doubtful package it belongs to
+
+
+@dataclass(frozen=True)
+class Item:
+    name: str
+    version: str = ""
+    size: int = 0  # bytes on disk, as rpm records it
+    summary: str = ""
+    why: Why | None = None  # None: a plain leftover
+    detail: str = ""
+    # The other listed packages that use this one, directly. It can only go
+    # together with them.
+    used_by: frozenset[str] = frozenset()
+    # For the last two reasons: the listed packages it is only there for. With
+    # all of them gone, nothing speaks for it any more.
+    kept_by: frozenset[str] = frozenset()
+
+
+@dataclass
+class Found:
+    leftovers: list[Item] = field(default_factory=list)
+    doubtful: list[Item] = field(default_factory=list)
+    # No software source has these any more. For information only: the user may
+    # well have installed them on purpose, from a file.
+    orphaned: list[Item] = field(default_factory=list)
+    error: str | None = None
+
+    @property
+    def names(self) -> set[str]:
+        return {item.name for item in (*self.leftovers, *self.doubtful)}
+
+
+# What this app itself runs on. It may have been installed without a package
+# (make install), and then nothing in the package database says so.
+_THIS_APP = "tumbleweed-updater"
+_THIS_APP_USES = (
+    "python3-pyside6",
+    "python3-pyte",
+    "zypper",
+    "snapper",
+    "snapper-zypp-plugin",
+    "polkit",
+    "pkexec",
+    "flatpak",
+    "fwupd",
+)
+
+# As in leftovers.py: a [...] group repeats, "=" keeps the name on every line.
+_EVERYTHING = (
+    r"N\t%{NAME}\t%{VERSION}-%{RELEASE}\t%{SIZE}\t%{SUMMARY}\n"
+    r"[P\t%{=NAME}\t%{PROVIDENAME}\n]"
+    r"[F\t%{=NAME}\t%{FILEMODES:perms}\t%{FILENAMES}\n]"
+    r"[S\t%{=NAME}\t%{SUPPLEMENTNAME}\n]"
+    r"[U\t%{=NAME}\t%{REQUIRENAME}\n]"
+    r"[U\t%{=NAME}\t%{RECOMMENDNAME}\n]"
+)
+
+_IN_MENU = re.compile(r"/usr/share/applications/.*\.desktop$")
+_COMMAND = re.compile(r"/(usr/)?(local/)?(s?bin|games)/([^/]+)$")
+_SERVICE = re.compile(
+    r"/(etc|usr/lib)/systemd/(system|user)/.*\.(service|socket|timer|path)$"
+    r"|/etc/(init\.d|xdg/autostart|cron\.[a-z]+)/."
+    r"|/usr/share/dbus-1/(system-)?services/."
+)
+# Files that say nothing about whether the package is used: libraries that a
+# program names in its own requirements, licences and documentation. Such a
+# library has a version in its name, or is Haskell's, in a folder of its own. A
+# plug-in is deliberately not here, nor are glibc's own (libnss_wins.so.2): a
+# program looks for those while running, and no requirement says so.
+_SAYS_NOTHING = re.compile(
+    r"/(usr/)?lib(64)?/(glibc-hwcaps/[^/]+/)?(?!libnss_)[^/]+"
+    r"(\.so\.\d[^/]*|-\d[\d.]*\.so)$"
+    r"|/usr/lib(64)?/ghc-[^/]+/.*\.so$"
+    r"|/usr/share/(licenses|doc|man|info|locale)/"
+    r"|/usr/lib/\.build-id"
+)
+
+
+@dataclass
+class _System:
+    """The installed packages, as far as sorting needs them."""
+
+    items: dict[str, Item] = field(default_factory=dict)
+    gives: dict[str, set[str]] = field(default_factory=dict)
+    files: dict[str, list[str]] = field(default_factory=dict)
+    belongs_to: dict[str, set[str]] = field(default_factory=dict)
+    # Those of belongs_to that say so with a supplement, which can also name a
+    # device. The others are translations.
+    supplements: set[str] = field(default_factory=set)
+    uses: dict[str, set[str]] = field(default_factory=dict)
+    used_by: dict[str, set[str]] = field(default_factory=dict)
+    # Installed in several versions at once, as kernels are. zypper has its own
+    # way of clearing out old ones, and a name does not say which is meant.
+    several: set[str] = field(default_factory=set)
+
+    def companions(self, name: str) -> set[str]:
+        """The installed packages *name* was added to go with."""
+        return {
+            giver
+            for capability in self.belongs_to.get(name, ())
+            for giver in self.gives.get(capability, ())
+            if giver != name
+        }
+
+
+def _supplemented(value: str) -> set[str]:
+    """What a supplement names. "packageand(a:b)" is the old way to say both."""
+    if value.startswith("packageand(") and value.endswith(")"):
+        return set(value.removeprefix("packageand(")[:-1].split(":"))
+    return leftovers._capabilities(value)
+
+
+def _read_system() -> _System | None:
+    """Every installed package, or None if rpm gave no full answer."""
+    text = leftovers._rpm("-qa", "--qf", _EVERYTHING)
+    if not text:
+        return None
+    system = _System()
+    needs: list[tuple[str, str]] = [(_THIS_APP, dep) for dep in _THIS_APP_USES]
+    for line in text.splitlines():
+        kind, _, rest = line.partition("\t")
+        name, _, value = rest.partition("\t")
+        if kind == "P":
+            system.gives.setdefault(value, set()).add(name)
+            if value.startswith("multiversion("):
+                system.several.add(name)
+            elif value.startswith("locale("):
+                package, colon, _ = value.removeprefix("locale(").partition(":")
+                if colon:
+                    system.belongs_to.setdefault(name, set()).add(package)
+        elif kind == "F":
+            mode, _, path = value.partition("\t")
+            system.gives.setdefault(path, set()).add(name)
+            if not mode.startswith("d"):
+                system.files.setdefault(name, []).append(path)
+        elif kind == "S":
+            system.supplements.add(name)
+            system.belongs_to.setdefault(name, set()).update(_supplemented(value))
+        elif kind == "U":
+            needs.append((name, value))
+        elif kind == "N":
+            if name in system.items:
+                system.several.add(name)
+            version, size, summary = (value.split("\t", 2) + ["", ""])[:3]
+            system.items[name] = Item(
+                name, version, int(size) if size.isdigit() else 0, summary
+            )
+            if name.endswith("-lang"):
+                system.belongs_to.setdefault(name, set()).add(
+                    name.removesuffix("-lang")
+                )
+    for user, dependency in needs:
+        for capability in leftovers._capabilities(dependency):
+            for giver in system.gives.get(capability, ()):
+                if giver != user:
+                    system.uses.setdefault(user, set()).add(giver)
+                    system.used_by.setdefault(giver, set()).add(user)
+    return system
+
+
+def _list(option: str) -> tuple[list[str], str | None]:
+    """Names from ``zypper packages <option>``, and an error message or None."""
+    try:
+        proc = subprocess.run(
+            ["zypper", "--non-interactive", "--no-refresh", "packages", option],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=120,
+            # The column headings are matched below, and they are translated.
+            env={**os.environ, "LC_ALL": "C"},
+        )
+    except FileNotFoundError:
+        return [], "zypper is not installed"
+    except subprocess.TimeoutExpired:
+        return [], "zypper timed out"
+    except OSError as exc:
+        return [], str(exc)
+    if proc.returncode == ZYPPER_EXIT_ZYPP_LOCKED:
+        return [], LOCKED_MESSAGE
+    if proc.returncode != 0:
+        said = (proc.stderr or proc.stdout).strip().splitlines()
+        return [], said[-1] if said else f"zypper exited {proc.returncode}"
+
+    names: list[str] = []
+    column = None
+    for line in proc.stdout.splitlines():
+        cells = [cell.strip() for cell in line.split("|")]
+        if column is None:
+            if cells[0] == "S" and "Name" in cells:
+                column = cells.index("Name")
+        elif len(cells) > column and cells[0].startswith("i"):
+            if cells[column] not in names:
+                names.append(cells[column])
+    return names, None
+
+
+def _with_what_only_they_use(roots: set[str], system: _System) -> set[str]:
+    """*roots*, and every package that is only there for one of them.
+
+    zypper lists the top of each chain: ghc-pandoc, but not the two hundred
+    packages that came with it. The rest would turn up one layer at a time.
+    """
+    auto = leftovers._auto_installed()
+
+    def allowed(name: str) -> bool:
+        return name in auto and name in system.items and name not in system.several
+
+    found = {name for name in roots if allowed(name)}
+    while True:
+        more = {
+            used
+            for name in found
+            for used in system.uses.get(name, ())
+            if used not in found
+            and allowed(used)
+            and system.used_by[used] <= found
+            and _came_along(used, found, system)
+        }
+        if not more:
+            break
+        found |= more
+    # zypper and rpm's own records can disagree about a condition such as
+    # "(a if b)". Whatever anything staying might use, stays.
+    while True:
+        used = {name for name in found if system.used_by.get(name, set()) - found}
+        if not used:
+            return found
+        found -= used
+
+
+def _came_along(name: str, going: set[str], system: _System) -> bool:
+    """False if *name* was added to go with something that is staying, or with
+    something that is no package, such as a piece of hardware."""
+    if name not in system.belongs_to:
+        return True
+    companions = system.companions(name)
+    return bool(companions) and companions <= going
+
+
+def _sign_of_use(name: str, going: set[str], system: _System) -> tuple[Why, str] | None:
+    """Why somebody may still want *name*, judged by what is in it."""
+    files = system.files.get(name, [])
+    if any(_IN_MENU.match(path) for path in files):
+        return Why.IN_MENU, ""
+    commands = [m.group(4) for m in map(_COMMAND.match, files) if m]
+    if commands:
+        # The one named like the package says most.
+        return Why.COMMAND, name if name in commands else min(commands)
+    if any(_SERVICE.match(path) for path in files):
+        return Why.SERVICE, ""
+    companions = system.companions(name)
+    if companions - going:
+        return Why.GOES_WITH, min(companions - going)
+    if name in system.supplements and not companions:
+        return Why.ADDED_FOR, ""
+    if any(not _SAYS_NOTHING.match(path) for path in files):
+        return Why.OTHER_FILES, ""
+    return None
+
+
+def _sort(names: set[str], system: _System) -> tuple[list[Item], list[Item]]:
+    """The plain leftovers and the doubtful ones, each in order of name."""
+    reasons: dict[str, tuple[Why, str]] = {}
+    for name in names:
+        sign = _sign_of_use(name, names, system)
+        if sign is not None:
+            reasons[name] = sign
+    # What a doubtful package needs has to stay as long as it does, and so does
+    # what was added to go with it.
+    waiting = sorted(reasons)
+    while waiting:
+        user = waiting.pop(0)
+        for used in sorted(system.uses.get(user, set()) & names):
+            if used not in reasons:
+                reasons[used] = (Why.NEEDED_BY, user)
+                waiting.append(used)
+        for name in sorted(names - reasons.keys()):
+            if user in system.companions(name):
+                reasons[name] = (Why.ADDED_TO, user)
+                waiting.append(name)
+
+    plain, doubtful = [], []
+    for name in sorted(names, key=str.lower):
+        old = system.items[name]
+        why, detail = reasons.get(name, (None, ""))
+        used_by = frozenset(system.used_by.get(name, set()) & names)
+        kept_by = {
+            Why.NEEDED_BY: used_by,
+            Why.ADDED_TO: frozenset(system.companions(name) & names),
+        }.get(why, frozenset())
+        item = Item(
+            name,
+            old.version,
+            old.size,
+            old.summary,
+            why,
+            detail,
+            used_by,
+            kept_by,
+        )
+        (doubtful if why else plain).append(item)
+    return plain, doubtful
+
+
+def find() -> Found:
+    """What could be removed, sorted. Reads only."""
+    roots, error = _list("--unneeded")
+    if error:
+        return Found(error=error)
+    orphans, error = _list("--orphaned")
+    if error:
+        return Found(error=error)
+    system = _read_system()
+    if system is None:
+        return Found(error="rpm could not list the installed packages")
+    names = _with_what_only_they_use(set(roots), system)
+    plain, doubtful = _sort(names, system)
+    orphaned = [
+        system.items[name]
+        for name in orphans
+        if name in system.items and name not in names
+    ]
+    return Found(plain, doubtful, orphaned)
+
+
+# --------------------------------------------------------------------------- #
+# removing (root)
+# --------------------------------------------------------------------------- #
+
+# Sentences for the window; privileged.is_plain() knows them.
+LIST_CHANGED = (
+    "The software on this computer has changed since the list was made, so "
+    "nothing was removed. Look at the new list and choose again."
+)
+WOULD_TAKE_MORE = (
+    "Removing these would change other software as well, so nothing was removed."
+)
+FAILURES = frozenset({LIST_CHANGED, WOULD_TAKE_MORE})
+
+# --name: a package name only, never something a package provides.
+# --no-clean-deps: zypper must not add packages of its own choosing.
+_REMOVE = (
+    *("zypper", "--no-refresh", "--xmlout"),
+    *("rm", "--name", "--no-clean-deps", "--details"),
+)
+
+
+def _start(names: list[str]) -> tuple[subprocess.Popen, int]:
+    """zypper, about to ask whether to remove *names*, and its terminal.
+
+    zypper takes answers from its terminal and nowhere else. Without one, or
+    with one that hangs up, it says "Cannot read input" and changes nothing.
+    Its output comes through a pipe, so it stays XML.
+    """
+    terminal, its_end = os.openpty()
+
+    def take_the_terminal() -> None:
+        # Once it has started removing, losing this program must not stop it.
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        fcntl.ioctl(its_end, termios.TIOCSCTTY, 0)
+
+    try:
+        zypper = subprocess.Popen(
+            [*_REMOVE, *names],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            pass_fds=(its_end,),
+            # At least four characters in PAGER: see docs/design/updating.md.
+            env={**os.environ, "LC_ALL": "C", "PAGER": "/usr/bin/cat"},
+            start_new_session=True,
+            preexec_fn=take_the_terminal,
+        )
+    except OSError:
+        os.close(terminal)
+        raise
+    finally:
+        os.close(its_end)
+    return zypper, terminal
+
+
+def _is_only(names: list[str], output: str) -> bool:
+    """Whether zypper's summary is the removal of *names* and nothing else."""
+    before_the_question = output[: output.rindex("<prompt")]
+    plan = parse_zypper_dup_xml(before_the_question + "</stream>")
+    return (
+        not plan.error
+        and all(p.action is Action.REMOVE for p in plan.packages)
+        and sorted(p.name for p in plan.packages) == sorted(names)
+    )
+
+
+def _still_installed(names: list[str]) -> list[str]:
+    """Those of *names* rpm still has. All of them if it cannot say."""
+    answer = leftovers._rpm("-qa", "--qf", r"%{NAME}\n")
+    if answer is None:
+        return names
+    installed = set(answer.split())
+    return [name for name in names if name in installed]
+
+
+def remove(names: list[str]) -> str | None:
+    """Remove exactly *names*. None on success, else a message.
+
+    zypper removes whatever uses a package along with it: ghc-text took 110
+    packages. So its summary is read when it asks whether to go on, and it gets
+    a yes only if the summary is what was asked for. It holds the package lock
+    from working the summary out to the end, so nothing can change in between.
+    Needs root.
+    """
+    found = find()
+    if found.error:
+        return found.error
+    if not names or len(set(names)) < len(names) or set(names) - found.names:
+        return LIST_CHANGED
+    try:
+        zypper, terminal = _start(names)
+    except FileNotFoundError:
+        return "zypper is not installed"
+    output = b""
+    questions, agreed = 0, False
+    try:
+        # No time limit: stopping zypper could leave a package half gone.
+        while chunk := os.read(zypper.stdout.fileno(), 65536):
+            output += chunk
+            if output.count(b"</prompt>") == questions:
+                continue
+            questions = output.count(b"</prompt>")
+            if questions == 1 and _is_only(names, output.decode("utf-8", "replace")):
+                agreed = True
+                os.write(terminal, b"y\n")
+            elif terminal >= 0:
+                # Hanging up is the answer to anything else.
+                os.close(terminal)
+                terminal = -1
+    finally:
+        if terminal >= 0:
+            os.close(terminal)
+        zypper.stdout.close()
+        code = zypper.wait()
+    if questions and not agreed:
+        return WOULD_TAKE_MORE
+    if code == ZYPPER_EXIT_ZYPP_LOCKED:
+        return LOCKED_MESSAGE
+    # What is gone says more than the exit code, which is also non-zero for a
+    # package whose own clean-up script complained.
+    if not _still_installed(names):
+        return None
+    said = parse_zypper_dup_xml(output.decode("utf-8", "replace")).error or ""
+    return " ".join(said.split()) or f"zypper exited {code}"

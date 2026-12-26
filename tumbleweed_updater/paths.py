@@ -29,6 +29,9 @@ HELPER_SNAPSHOTS_MANAGE = os.path.join(LIBEXEC_DIR, "snapshots-manage")
 # with it: `zypper repos` works for an ordinary user, so the GUI lists them
 # itself and only comes here to change one.
 HELPER_REPOS = os.path.join(LIBEXEC_DIR, "repos")
+# Removing packages nothing needs. Finding them needs no helper: `zypper
+# packages` works for an ordinary user.
+HELPER_REMOVE_UNNEEDED = os.path.join(LIBEXEC_DIR, "remove-unneeded")
 
 # When running straight from a source checkout (no RPM installed), the helpers
 # live next to the repo. resolve_helper() prefers the installed copy.
@@ -72,6 +75,7 @@ ACTION_UPDATE = "org.opensuse.tumbleweedupdater.update"
 ACTION_SNAPSHOTS = "org.opensuse.tumbleweedupdater.snapshots"
 ACTION_SNAPSHOTS_MANAGE = "org.opensuse.tumbleweedupdater.snapshots-manage"
 ACTION_REPOS = "org.opensuse.tumbleweedupdater.repos"
+ACTION_REMOVE_UNNEEDED = "org.opensuse.tumbleweedupdater.remove-unneeded"
 
 # systemd unit that runs HELPER_CHECK on a timer.
 CHECK_TIMER = "tumbleweed-updater-check.timer"

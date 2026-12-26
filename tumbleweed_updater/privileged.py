@@ -1,6 +1,6 @@
 """Thin wrappers around the pkexec-invoked helpers.
 
-Five helpers are called this way:
+Six helpers are called this way:
 
 * ``check``        - refresh repos + dry-run dup, write the status file. The
                      polkit policy lets an active local session run this without
@@ -15,6 +15,9 @@ Five helpers are called this way:
                      prompts every time for the same reason. Listing sources is
                      not here at all: ``zypper repos`` works unprivileged, so
                      :mod:`tumbleweed_updater.repos` is called directly.
+* ``remove-unneeded`` - remove packages nothing needs any more. Prompts every
+                     time too. Finding them works unprivileged, in
+                     :mod:`tumbleweed_updater.unneeded`.
 
 The interactive ``run-update`` helper is *not* here: it is spawned straight onto
 the terminal's PTY by :mod:`tumbleweed_updater.runner` so the user can talk to
@@ -28,10 +31,11 @@ import subprocess
 
 from PySide6.QtCore import QObject, QProcess, Signal
 
-from . import intervals, repos
+from . import intervals, repos, unneeded
 from .mirrorspeed import ALLOW_SLOW_MIRRORS
 from .paths import (
     HELPER_CHECK,
+    HELPER_REMOVE_UNNEEDED,
     HELPER_REPOS,
     HELPER_SET_INTERVAL,
     HELPER_SNAPSHOTS,
@@ -75,8 +79,8 @@ PKEXEC_MISSING = (
 )
 
 # Every message a helper can finish with that is already written for the
-# user: the ones above, plus the sentences helper/repos and helper/set-interval
-# print on purpose.
+# user: the ones above, plus the sentences helper/repos, helper/set-interval and
+# helper/remove-unneeded print on purpose.
 _PLAIN = frozenset(
     {
         NOT_AUTHORISED,
@@ -87,6 +91,7 @@ _PLAIN = frozenset(
         PKEXEC_MISSING,
         repos.LOCKED_MESSAGE,
         *intervals.FAILURES,
+        *unneeded.FAILURES,
     }
 )
 
@@ -158,6 +163,7 @@ class PrivilegedRunner(QObject):
     intervalFinished = Signal(bool, str)
     snapshotsFinished = Signal(bool, str, str)  # ok, message, stdout
     reposFinished = Signal(bool, str)  # ok, message
+    removalFinished = Signal(bool, str)  # ok, message
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -165,6 +171,7 @@ class PrivilegedRunner(QObject):
         self._interval_proc: QProcess | None = None
         self._snapshots_proc: QProcess | None = None
         self._repos_proc: QProcess | None = None
+        self._removal_proc: QProcess | None = None
 
     @property
     def check_running(self) -> bool:
@@ -177,6 +184,10 @@ class PrivilegedRunner(QObject):
     @property
     def repos_running(self) -> bool:
         return self._repos_proc is not None
+
+    @property
+    def removal_running(self) -> bool:
+        return self._removal_proc is not None
 
     def run_check(
         self, allow_slow_mirrors: bool = False, solver_args: list[str] | None = None
@@ -236,6 +247,19 @@ class PrivilegedRunner(QObject):
         )
         return True
 
+    def remove_unneeded(self, names: list[str]) -> bool:
+        """Remove packages nothing needs. False if a removal is already in
+        flight - callers must not then sit waiting for removalFinished."""
+        if self._removal_proc is not None:
+            return False
+        self._removal_proc = self._spawn(
+            [resolve_helper(HELPER_REMOVE_UNNEEDED), *names],
+            lambda ok, msg: self._done(
+                "_removal_proc", self.removalFinished, ok, msg
+            ),
+        )
+        return True
+
     # -- internals ------------------------------------------------------- #
 
     def _spawn(self, argv: list[str], on_finish, capture_stdout: bool = False) -> QProcess:
@@ -257,6 +281,10 @@ class PrivilegedRunner(QObject):
             # ships it as its own package, apart from polkit.
             if err == QProcess.ProcessError.FailedToStart:
                 message = PKEXEC_MISSING
+            elif err == QProcess.ProcessError.Crashed:
+                # pkexec turns into the helper once the password is accepted,
+                # so this may be the helper, killed half way: no promises.
+                message = HELPER_FAILED
             else:
                 message = NO_PASSWORD_PROMPT
             if capture_stdout:

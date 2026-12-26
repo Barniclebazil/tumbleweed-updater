@@ -11,8 +11,13 @@ from __future__ import annotations
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
 from .packagekit import wait_for_lock
-from .paths import HELPER_CHECK, HELPER_RUN_UPDATE, resolve_helper
-from . import sources
+from .paths import (
+    HELPER_CHECK,
+    HELPER_REMOVE_UNNEEDED,
+    HELPER_RUN_UPDATE,
+    resolve_helper,
+)
+from . import sources, unneeded
 from .sources import FirmwareResult, FlatpakResult
 
 
@@ -86,6 +91,16 @@ class FirmwareChecker(_BackgroundCheck):
         return FirmwareResult(error=message)
 
 
+class UnneededFinder(_BackgroundCheck):
+    """The search behind the Clean up window: about two seconds."""
+
+    def _check(self):
+        return unneeded.find()
+
+    def _error(self, message: str):
+        return unneeded.Found(error=message)
+
+
 def our_helpers() -> tuple[str, ...]:
     """Paths whose zypper is ours, for packagekit.holder_is_ours().
 
@@ -100,6 +115,8 @@ def our_helpers() -> tuple[str, ...]:
             HELPER_CHECK,
             resolve_helper(HELPER_RUN_UPDATE),
             HELPER_RUN_UPDATE,
+            resolve_helper(HELPER_REMOVE_UNNEEDED),
+            HELPER_REMOVE_UNNEEDED,
         }
     )
 

@@ -1,0 +1,123 @@
+# Cleaning up unneeded packages
+
+Read this before changing `unneeded.py`, `cleanupdialog.py` or
+`helper/remove-unneeded`. Menu → Clean up… lists packages that were installed
+automatically for other software and that nothing needs now, and removes the ones
+the user ticks. It was added after an update clashed over `ghc-skylighting`, which
+was only there for `ghc-pandoc`, which nothing needed.
+
+## 1 Terms
+
+zypper keeps two lists, and they are easily confused:
+
+1. Unneeded (`zypper packages --unneeded`): installed automatically, and no longer
+   required, recommended or supplemented. These are what the window offers.
+2. Orphaned (`zypper packages --orphaned`): in no software source. The user may
+   have installed such a package from a file on purpose, as with Google Earth. The
+   window lists these for information, with no tickbox.
+
+The user decided that nothing is removed automatically and that nothing is ticked
+when the window opens.
+
+## 2 Making the list
+
+`unneeded.find()` works without a password, since `zypper packages` and `rpm -qa`
+do. `leftovers.py` answers a different question, about packages that an update
+would remove, and lends this module its rpm functions.
+
+1. zypper names only the top of each chain: `ghc-pandoc`, but not what came with
+   it. `_with_what_only_they_use()` adds every package that is in
+   `/var/lib/zypp/AutoInstalled` and is used by nothing but packages already on
+   the list.
+2. A package is dropped from the list if anything that stays requires or
+   recommends it. Every name in a condition such as "(a if b)" counts as used.
+3. Never listed: a package asked for by name, a package installed in several
+   versions, anything that provides `multiversion(…)` such as a kernel, and what
+   this app runs on (`_THIS_APP_USES`). The last rule is needed because after
+   `make install` the package database does not know that the app is there.
+
+## 3 Leftovers and doubtful packages
+
+The computer keeps no reliable record of what a person uses. A package is
+therefore a plain leftover only when it shows no sign of use. Otherwise it goes in
+the second group, with the first of these reasons that applies (`Why`):
+
+1. It has an entry in the application menu.
+2. It includes a command.
+3. It includes a service, a timer, an autostart entry or a scheduled job.
+4. It belongs to a package that is staying, as a translation does.
+5. It was added for a device, or for a package that is no longer there.
+6. It includes files other than libraries, licences, manuals and translations. This
+   finds plug-ins such as `qt6-sql-mysql`, which a program looks for while it runs
+   and which no package declares. A library counts as one only with a version in its
+   file name. The `libnss_…` libraries do not count, because glibc loads them by
+   name.
+7. A doubtful package uses it.
+8. It belongs to a doubtful package. Without this rule the translations of a
+   doubtful program were plain leftovers.
+
+The window shows packages with reasons 7 and 8 below the package concerned.
+
+One limitation remains. A program that was compiled or downloaded outside zypper
+may use a library that is listed as a plain leftover. The snapshot is the way back.
+
+## 4 Ticking
+
+zypper removes whatever uses a package together with it, and a run that cannot ask
+does so without a question. `CleanUpDialog._tick()` therefore ticks everything that
+uses a ticked package, and unticks everything that an unticked package uses. A
+package with reason 7 or 8 is ticked along with the last package it was there for
+(`Item.kept_by`), and only at that moment. Otherwise a package that the user had
+unticked came back with the next unrelated tick.
+
+## 5 Removing
+
+`helper/remove-unneeded` runs under its own polkit action, which is plain
+`auth_admin`: each removal asks for the password. `unneeded.remove()` then does the
+following as root:
+
+1. Makes the list again, and refuses any name that is not on it.
+2. Starts `zypper rm --name --no-clean-deps`, and reads the summary it prints before
+   it asks whether to continue.
+3. Answers yes only if the summary is the removal of exactly the packages asked for
+   and no other change. In any other case it hangs up, and zypper changes nothing.
+4. Asks rpm which of the packages are left. The exit code does not decide, because
+   it is also non-zero when a package was removed but its own script complained.
+
+This is one run of zypper, which holds the package lock from the summary to the end.
+A separate dry run would leave a gap, in which another program could install
+something that needs one of the packages, and zypper would then remove that as well.
+
+zypper takes its answer from `/dev/tty` and not from standard input, so it is given a
+pseudo-terminal. Its output goes through a pipe and stays XML.
+
+SIGHUP is ignored, so a removal that has started finishes even if the helper goes
+away. The window cannot be closed while it runs, and Quit asks the user to wait: Qt
+does not quit while a window refuses to close. `helper/check` leaves its last result
+alone during a removal, as it does during an update, and the main window checks for
+updates afterwards. After a failure, the window works out from the new list how many
+of the packages are gone.
+
+The snapshots before and after come from `snapper-zypp-plugin`, as for an update.
+The question before a removal says so, or says that the plug-in is missing. Disk
+space becomes free only when the snapshots that contain the packages are deleted.
+
+## 6 Measurements
+
+Measured on 26 December 2026 with zypper 1.14.103 and libzypp 17.38.19. Removals were
+done on a copy of the package database only.
+
+1. zypper listed 36 unneeded packages. With what only they use there were 250, with
+   an installed size of 1 015MB: 95 plain leftovers (174MB) and 155 doubtful packages
+   (841MB). Making the list took 2.3 seconds.
+2. A dry run for `ghc-text` alone listed 110 packages, with exit code 0 and no
+   question. Of the 250 packages, 214 would have taken others with them.
+3. For 313 selections made by ticking in the window (each package alone, each group,
+   everything, and 60 random sequences of ticking and unticking), zypper's dry run
+   matched the selection every time.
+4. At the question, the answer "n" and a terminal that hangs up both gave exit code 4
+   and removed nothing. So did hanging up at a question from the solver, which
+   `glibc` and a package locked with `zypper addlock` both raise.
+5. `unneeded.remove()` refused `ghc-text` alone, and removed the 95 plain leftovers.
+   Its exit code was 107, because the copy had no `ldconfig` for the packages' own
+   scripts to run.

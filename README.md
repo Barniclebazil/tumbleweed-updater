@@ -29,20 +29,24 @@ Features:
    the scheduled check is skipped while running on battery.
 8. Lets you browse the Btrfs snapshots snapper has taken, see what changed
    in a pre/post pair, roll back to one, or delete one (Menu → Snapshots…).
-9. Keeps a log of each update. Closing the window to the tray clears the
-   terminal, or you can clear it yourself with Clear log. The log of a failed
-   update stays until you clear it or start another update. The last 20 logs
-   are also saved as files (Menu → Saved update logs).
-10. Keeps a reminder in the window and the tray tooltip while an installed
+9. Finds packages that were installed for other software and that nothing needs
+   any more, and removes the ones you tick (Menu → Clean up…). Packages you may
+   be using yourself are listed separately, with the reason. `zypper` takes the
+   same snapshots as for an update.
+10. Keeps a log of each update. Closing the window to the tray clears the
+    terminal, or you can clear it yourself with Clear log. The log of a failed
+    update stays until you clear it or start another update. The last 20 logs
+    are also saved as files (Menu → Saved update logs).
+11. Keeps a reminder in the window and the tray tooltip while an installed
     update is waiting for a restart.
-11. Skips openSUSE download servers that are far slower than the rest. The app
+12. Skips openSUSE download servers that are far slower than the rest. The app
     downloads a small test file from each server before every update, and about
     once a day for the checks.
-12. Waits for PackageKit, which holds the system package lock while it runs and
+13. Waits for PackageKit, which holds the system package lock while it runs and
     makes `zypper` fail with "System management is locked". The app also offers
     to turn off Plasma's own update notifier, which is what keeps waking
     PackageKit. Discover is not affected either way.
-13. Updates the rest of the system when a software source cannot be reached.
+14. Updates the rest of the system when a software source cannot be reached.
     `zypper dup` refuses to run if a source fails during its own run, so the app
     checks every source first and then runs the update with `--no-refresh`. The
     details already saved on this computer are used for the missing source.

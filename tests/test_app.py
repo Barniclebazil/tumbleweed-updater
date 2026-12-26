@@ -200,7 +200,9 @@ def test_quitting_during_an_update_says_what_becomes_of_it(monkeypatch, outlives
     monkeypatch.setattr(
         dialogs, "ask", lambda _p, _t, text, *_b, **_k: asked.append(text) or False
     )
-    window = SimpleNamespace(runner_active=True, run_outlives_the_app=outlives)
+    window = SimpleNamespace(
+        runner_active=True, run_outlives_the_app=outlives, removal_active=False
+    )
     assert not Application._confirm_leaving(
         SimpleNamespace(window=window), "Quit", "Quit"
     )
@@ -208,3 +210,21 @@ def test_quitting_during_an_update_says_what_becomes_of_it(monkeypatch, outlives
     window.runner_active = False
     assert Application._confirm_leaving(SimpleNamespace(window=window), "Quit", "Quit")
     assert len(asked) == 1
+
+
+def test_nobody_leaves_while_packages_are_being_removed(monkeypatch):
+    """The Clean up window would refuse to close, and Qt then does not quit."""
+    from types import SimpleNamespace
+
+    from tumbleweed_updater.app import Application
+
+    said = []
+    monkeypatch.setattr(
+        "tumbleweed_updater.app.dialogs.show_failure",
+        lambda _parent, title, lead, message="": said.append(lead),
+    )
+    window = SimpleNamespace(removal_active=True, runner_active=False)
+    assert not Application._confirm_leaving(
+        SimpleNamespace(window=window), "Quit", "Quit"
+    )
+    assert "Wait until the packages have been removed" in said[0]

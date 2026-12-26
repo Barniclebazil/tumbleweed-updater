@@ -54,8 +54,9 @@ yet, which is not a finding.
    `_confirm_leaving()` and the question about Plasma's update notifier
    (`autostart.NOTIFIER_EXPLAINED`).
 7. `tumbleweed_updater/tray.py`: menu labels and tooltips.
-8. `tumbleweed_updater/settingsdialog.py`, `snapshotsdialog.py`, `terminal.py`:
-   tab names, labels, tooltips and `QMessageBox` text.
+8. `tumbleweed_updater/settingsdialog.py`, `snapshotsdialog.py`,
+   `cleanupdialog.py`, `terminal.py`: tab names, labels, tooltips and
+   `QMessageBox` text. `unneeded.py`: `FAILURES`.
 9. `tumbleweed_updater/repos.py` (`LOCKED_MESSAGE`, used by `set_enabled()`)
    and `privileged.py` (the messages from `NOT_AUTHORISED` to
    `PKEXEC_MISSING`).

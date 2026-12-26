@@ -81,6 +81,21 @@
     <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
   </action>
 
+  <!-- Removing packages nothing needs any more. Plain auth_admin, not
+       auth_admin_keep: it removes software, so nothing cached may be reusable
+       here, and each removal prompts. -->
+  <action id="org.opensuse.tumbleweedupdater.remove-unneeded">
+    <description>Remove packages that are no longer needed</description>
+    <message>Authentication is required to remove packages that are no longer needed</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/tumbleweed-updater/remove-unneeded</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+
   <!-- The actual upgrade. -->
   <action id="org.opensuse.tumbleweedupdater.update">
     <description>Install openSUSE Tumbleweed updates</description>

@@ -49,6 +49,7 @@ def test_every_helper_path_constant_has_an_action():
         paths.HELPER_SNAPSHOTS,
         paths.HELPER_SNAPSHOTS_MANAGE,
         paths.HELPER_REPOS,
+        paths.HELPER_REMOVE_UNNEEDED,
     ):
         assert constant in declared, constant
 
@@ -62,6 +63,7 @@ def test_action_id_constants_match_the_policy():
         paths.ACTION_SNAPSHOTS,
         paths.ACTION_SNAPSHOTS_MANAGE,
         paths.ACTION_REPOS,
+        paths.ACTION_REMOVE_UNNEEDED,
     ):
         assert constant in ids, constant
 
@@ -81,6 +83,7 @@ def test_destructive_actions_do_not_cache_their_authorisation():
     # active session no authentication at all, so this must not be able to ride
     # anything cached either.
     assert _allow_active(paths.ACTION_REPOS) == "auth_admin"
+    assert _allow_active(paths.ACTION_REMOVE_UNNEEDED) == "auth_admin"
     # The read-only ones may keep it: check changes nothing at all, and the
     # snapshots dialog re-lists after every operation.
     assert _allow_active(paths.ACTION_CHECK) == "yes"

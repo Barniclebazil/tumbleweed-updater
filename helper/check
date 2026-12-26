@@ -55,13 +55,25 @@ from tumbleweed_updater import (  # noqa: E402
     statusfile,
 )
 from tumbleweed_updater.dupargs import SOLVER_FLAGS  # noqa: E402
-from tumbleweed_updater.paths import HELPER_RUN_UPDATE, resolve_helper  # noqa: E402
+from tumbleweed_updater.paths import (  # noqa: E402
+    HELPER_REMOVE_UNNEEDED,
+    HELPER_RUN_UPDATE,
+    resolve_helper,
+)
 from tumbleweed_updater.sources import UpdateStatus  # noqa: E402
 
-# The upgrade helper. Its zypper is what lands in /run/zypp.pid, so it is found
-# by ancestry rather than by name; both spellings are listed because an
-# installed helper and one run from a checkout are different paths.
-_OUR_UPGRADE = tuple({resolve_helper(HELPER_RUN_UPDATE), HELPER_RUN_UPDATE})
+# The helpers that change what is installed. Their zypper is what lands in
+# /run/zypp.pid, so they are found by ancestry rather than by name; both
+# spellings are listed because an installed helper and one run from a checkout
+# are different paths. The window checks again by itself after either.
+_OUR_UPGRADE = tuple(
+    {
+        resolve_helper(HELPER_RUN_UPDATE),
+        HELPER_RUN_UPDATE,
+        resolve_helper(HELPER_REMOVE_UNNEEDED),
+        HELPER_REMOVE_UNNEEDED,
+    }
+)
 
 # PackageKit holding the zypp lock is the common case: it is D-Bus activated,
 # so anything at all asking it a question starts it as root, and it keeps the

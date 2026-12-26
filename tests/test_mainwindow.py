@@ -59,6 +59,8 @@ class _StubPrivileged(QObject):
     def repos_running(self) -> bool:
         return False
 
+    removal_running = False
+
     def run_check(self, allow_slow_mirrors: bool = False, solver_args=None) -> bool:
         self.last_solver_args = solver_args
         self.last_allow_slow_mirrors = allow_slow_mirrors
@@ -1545,6 +1547,7 @@ def test_the_menu_lists_snapshots_first_and_quit_last(window):
     texts = [a.text() for a in window._menu_btn.menu().actions() if not a.isSeparator()]
     assert texts == [
         "Snapshots…",
+        "Clean up…",
         "Saved update logs",
         "Settings…",
         "About Tumbleweed Updater",
@@ -2140,3 +2143,28 @@ def test_the_banner_follows_a_question_through_the_update(window, monkeypatch):
     window._runner.nothing_installed = False
     window._on_run_finished(False, "The system update did not finish.")
     assert "#f67400" in window._banner.styleSheet()
+
+
+def test_nothing_starts_while_packages_are_being_removed(window):
+    window._privileged.removal_running = True
+    assert window._busy_with_the_package_system()
+    assert window._busy_reason() == "Still removing packages…"
+    before = window._privileged.checks_started
+    window._start_check(clear_deferral=False)
+    assert window._privileged.checks_started == before
+
+
+@pytest.mark.parametrize("changed", [True, False])
+def test_a_clean_up_that_removed_something_checks_again(window, monkeypatch, changed):
+    class Dialog:
+        def __init__(self, privileged, finder, busy, snapshots_ok, parent) -> None:
+            assert busy == window._busy_with_the_package_system
+            self.changed = changed
+
+        def exec(self) -> None:
+            pass
+
+    monkeypatch.setattr("tumbleweed_updater.mainwindow.CleanUpDialog", Dialog)
+    before = window._privileged.checks_started
+    window._open_cleanup()
+    assert window._privileged.checks_started == before + changed
