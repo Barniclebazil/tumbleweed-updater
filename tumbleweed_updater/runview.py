@@ -77,7 +77,10 @@ class _Colours:
             line=_mix(text, window, 0.22),
             window=window,
             card=_mix(text, window, 0.05) if dark else palette.color(QPalette.Base),
-            accent=palette.color(QPalette.Highlight),
+            # The active window's accent, always. Breeze dims it in a window that is
+            # in the background, where an update is usually watched, and a dimmed
+            # orange or red reads as a step that failed.
+            accent=palette.color(QPalette.Active, QPalette.Highlight),
             # openSUSE's green, darker on a light window so that it can be seen.
             done=QColor("#73ba25" if dark else "#4f8f12"),
             bad=QColor("#ed5565" if dark else "#c0392b"),

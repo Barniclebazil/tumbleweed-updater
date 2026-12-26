@@ -11,6 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QEventLoop, QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -18,6 +19,7 @@ from tumbleweed_updater import dialogs, restart, runner as runner_module, wordin
 from tumbleweed_updater.choices import Pick
 from tumbleweed_updater.mainwindow import MainWindow
 from tumbleweed_updater.runscreen import Mark, Mode
+from tumbleweed_updater.runview import _Colours
 from tumbleweed_updater.settings import DEFER_QUESTION, Prefs, SettingsStore
 from tumbleweed_updater.sources import (
     Action,
@@ -614,3 +616,12 @@ def test_nothing_turns_while_nothing_happens(desk):
     assert _wait(lambda: frames.isActive())
     w._btn_terminal.click()
     assert not frames.isActive()
+
+
+def test_a_window_in_the_background_keeps_its_accent():
+    """Breeze dims the accent there, and a dimmed orange looks like a failure."""
+    palette = QPalette()
+    palette.setColor(QPalette.Active, QPalette.Highlight, QColor("#ab4f32"))
+    palette.setColor(QPalette.Inactive, QPalette.Highlight, QColor("#592f23"))
+    palette.setCurrentColorGroup(QPalette.Inactive)
+    assert _Colours.of(palette).accent == QColor("#ab4f32")

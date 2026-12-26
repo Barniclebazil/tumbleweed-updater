@@ -110,12 +110,22 @@ time. That is why item 2 above, and not item 1, is the real fix.
 
    ![Update list](screenshots/update-list.png)
 
-2. Settings, in three tabs: Checking, Updating and Appearance.
+2. The choice shown when installing every update would remove a program you
+   use. The (i) beside each answer explains what it does.
+
+   ![Choice between keeping and removing a program](screenshots/update-choice.png)
+
+3. An update in progress, as steps and a list. "Show terminal" switches to
+   what `zypper` prints.
+
+   ![Update in progress](screenshots/update-steps.png)
+
+4. Settings, in three tabs: Checking, Updating and Appearance.
 
    ![Settings](screenshots/settings.png)
 
-3. The embedded terminal running `zypper dup`, where you answer its prompts
-   directly.
+5. The embedded terminal running `zypper dup`, where you can answer its
+   prompts directly.
 
    ![Terminal](screenshots/terminal.png)
 
