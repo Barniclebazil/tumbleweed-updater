@@ -511,7 +511,7 @@ def _plan(own: _Own, args: list[str]) -> tuple[statusfile.Plan, list[str], list[
         answer = clash.keep(own.keep, solver)
         if answer is not None:
             return statusfile.Plan(statusfile.GO, answer[0], own.window), [], answer[1]
-    elif own.settle:
+    elif own.settle and not clash.vital(own.remove):
         trial, _ = sources.dry_run([*solver, sources.SETTLE])
         trial.replaced = clash.replaced(trial)
         going = set(sources.removals(trial.packages)) - set(trial.replaced)
@@ -525,7 +525,7 @@ def _plan(own: _Own, args: list[str]) -> tuple[statusfile.Plan, list[str], list[
         ):
             plan = statusfile.Plan(statusfile.GO, trial, own.window)
             return plan, [sources.SETTLE], []
-    else:
+    elif not own.settle:
         trial = sources.check_zypper(solver)
         if trial.error is None:
             clash.explain(trial, solver)

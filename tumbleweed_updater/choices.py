@@ -8,11 +8,13 @@ sentences follow the conventions for wording in CLAUDE.md.
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
 
+from .clash import OWN, vital
 from .questions import Kind, Question, by_number
 from .sources import Action, Package, ZypperResult
 from .wording import _it, _why_it_is_here, _why_it_matters, count, names_text
@@ -45,9 +47,9 @@ class Choice:
     options: tuple[Option, ...]
 
     @property
-    def first(self) -> Pick:
-        """The answer selected when the screen opens."""
-        return next((o.pick for o in self.options if o.suggested), self.options[0].pick)
+    def first(self) -> Pick | None:
+        """The answer selected when the screen opens: the suggested one."""
+        return next((o.pick for o in self.options if o.suggested), None)
 
 
 def size_text(n: int) -> str:
@@ -105,6 +107,60 @@ def _change_supplier(names: list[str]) -> str:
     )
 
 
+# What somebody would miss at once, by the package it cannot do without.
+_LOGIN = "the login screen"
+_DESKTOPS = {
+    "budgie-desktop": "the Budgie desktop",
+    "cinnamon": "the Cinnamon desktop",
+    "gnome-shell": "the GNOME desktop",
+    "kwin6": "the Plasma desktop",
+    "lxqt-session": "the LXQt desktop",
+    "mate-session-manager": "the MATE desktop",
+    "plasma6-session": "the Plasma desktop",
+    "plasma6-workspace": "the Plasma desktop",
+    "xfce4-session": "the Xfce desktop",
+    "gdm": _LOGIN,
+    "lightdm": _LOGIN,
+    "plasma-login-manager": _LOGIN,
+    "sddm": _LOGIN,
+    "sddm-qt6": _LOGIN,
+}
+
+
+def _desktop(z: ZypperResult) -> str:
+    """ "the Plasma desktop and the login screen", if they would go, or ""."""
+    parts = dict.fromkeys(_DESKTOPS[n] for n in z.would_remove if n in _DESKTOPS)
+    return names_text(sorted(parts, key=_LOGIN.__eq__)) if parts else ""
+
+
+def _behind(z: ZypperResult) -> list[str]:
+    """The suppliers of extra codecs in this clash whose source is switched on."""
+    return [name for name, on in z.suppliers.items() if on]
+
+
+def _about_suppliers(z: ZypperResult) -> str:
+    """Why packages from Packman and the like clash, and what helps, or ""."""
+    if not z.suppliers or not (z.still_wanted or z.supplier_changes):
+        return ""
+    names, on = names_text(list(z.suppliers)), _behind(z)
+    if len(on) > 1:
+        return (
+            f"Some of these packages come from {names}. Each has codecs and a VLC of "
+            "its own, and they often clash, so it is better to use only one of these "
+            "software sources."
+        )
+    if on:
+        return (
+            f"Some of these packages come from {on[0]}, which is often a few days "
+            "behind openSUSE. A clash like this usually goes away once it has caught up."
+        )
+    return (
+        f"Some of these packages come from {names}, but that software source is not "
+        "switched on, so they get no updates. If you still want them, switch it on "
+        "again. If not, install everything."
+    )
+
+
 def _why(z: ZypperResult) -> str:
     going, wanted = z.would_remove, z.still_wanted
     unused = [name for name in going if name not in wanted]
@@ -114,7 +170,9 @@ def _why(z: ZypperResult) -> str:
             f"Installing all of these updates would remove {names_text(wanted)}. "
             f"{_why_it_matters(wanted)}"
         )
-        if unused:
+        if desktop := _desktop(z):
+            parts.append(f"That includes {desktop}.")
+        if unused and not vital(going):
             parts.append(
                 f"{names_text(unused)} would go too. No other software uses {_it(unused)}."
             )
@@ -124,10 +182,25 @@ def _why(z: ZypperResult) -> str:
             f"updates: {names_text(going)}. "
             f"{'It' if len(going) == 1 else 'They'} {_why_it_is_here(going)}"
         )
-    if z.supplier_changes:
+    about = _about_suppliers(z)
+    # With Packman the next sentences say why, and the answers name the packages.
+    if z.supplier_changes and not (parts and about):
         parts.append(_change_supplier(z.supplier_changes))
     if not parts:
         parts.append("Some of these updates clash with software you have.")
+    if about:
+        parts.append(about)
+    elif z.unasked and wanted:
+        parts.append(
+            f"No software source has {names_text(wanted)} any more, so this comes back "
+            f"with later updates until you remove {_it(wanted)}."
+        )
+    if needed := vital(going):
+        if all(name in OWN for name in needed):
+            reason = f"This app cannot run without {names_text(needed)}"
+        else:
+            reason = f"This computer needs {names_text(needed)} to start or to be updated"
+        parts.append(f"{reason}, so removing {_it(needed)} is not offered.")
     return " ".join(parts)
 
 
@@ -163,6 +236,16 @@ def _everything(z: ZypperResult, snapshots_ok: bool, suggested: bool) -> Option:
         title, info_title = f"Remove {what} and install everything", f"If you remove {what}"
 
     text = outcome_text(z.settled, z.settled_download, z.replaced)
+    if going and z.supplier_changes:
+        # The title names only what is removed.
+        switching = len(z.supplier_changes)
+        text += (
+            f" {switching} of these updates {'comes' if switching == 1 else 'come'} "
+            "from another supplier."
+        )
+    desktop = _desktop(z)
+    if desktop:
+        text += f" This removes {desktop}."
     command = _commands(z)
     named = [c for name in going for c in z.commands.get(name, [])]
     if named and not wanted:
@@ -176,6 +259,7 @@ def _everything(z: ZypperResult, snapshots_ok: bool, suggested: bool) -> Option:
         info.append(
             f"{names_text(wanted)} {'is' if len(wanted) == 1 else 'are'} removed, and "
             f"you can no longer use {_it(wanted)}."
+            + (f" That includes {desktop}." if desktop else "")
         )
         unused = [name for name in going if name not in wanted]
         if unused:
@@ -204,7 +288,19 @@ def _everything(z: ZypperResult, snapshots_ok: bool, suggested: bool) -> Option:
             rest, f"All {rest} updates are"
         )
         info.append(f"{updates} installed, and you are not asked about this again.")
-    if wanted or z.supplier_changes:
+    if _about_suppliers(z):
+        on = _behind(z)
+        info.append(
+            f"Choose this if you no longer want packages from "
+            f"{names_text(on or list(z.suppliers))}"
+            + (
+                ", or if the same clash has come back for weeks."
+                if on
+                else ". If you do, switch that software source on again instead. Nothing "
+                "has to change then."
+            )
+        )
+    elif wanted or z.supplier_changes:
         info.append(
             "If you recently switched off a software source, switch it back on "
             "instead. Nothing has to change then."
@@ -250,6 +346,9 @@ def _keep(z: ZypperResult, suggested: bool) -> Option:
             f"{_it(stake)} {'stays' if one else 'stay'} at the version you have, so "
             f"{'it gets' if one else 'they get'} no fixes for now."
         )
+    on = _behind(z)
+    if len(on) == 1 and _about_suppliers(z):
+        info.append(f"When {on[0]} has caught up, everything is updated as usual.")
     info.append(
         "You are not asked about this again for a week. Updates that do not clash are "
         "still offered."
@@ -259,7 +358,7 @@ def _keep(z: ZypperResult, suggested: bool) -> Option:
 
 def suggestion(z: ZypperResult) -> Pick | None:
     """The recommended answer, or None when that is to wait."""
-    if z.still_wanted or z.supplier_changes:
+    if z.still_wanted or z.supplier_changes or vital(z.would_remove):
         return Pick.KEEP if z.kept is not None else None
     return Pick.EVERYTHING
 
@@ -274,18 +373,21 @@ def before(z: ZypperResult, snapshots_ok: bool = True) -> Choice | None:
     """The choice for the clash in *z*, or None if there is none to offer.
 
     None as well when the check could not work out what the answers come to.
-    Then only zypper's own question in the terminal is left."""
+    Then only zypper's own question in the terminal is left. A choice without
+    options means that waiting is all that can be recommended."""
     if not z.needs_decision or not z.settled:
         return None
     best = suggestion(z)
-    everything = _everything(z, snapshots_ok, best is Pick.EVERYTHING)
-    options = [everything]
+    options = []
     why = _why(z)
+    if not vital(z.would_remove):
+        options.append(_everything(z, snapshots_ok, best is Pick.EVERYTHING))
     if z.kept is not None and z.at_stake:
         options.append(_keep(z, best is Pick.KEEP))
         if best is Pick.KEEP:
             options.reverse()
-    elif best is None:
+    elif best is None and not (z.unasked and z.still_wanted and options):
+        # Waiting does not bring back what no software source has any more.
         why += f" {WAITING_IS_BETTER}"
     return Choice(why, tuple(options))
 
@@ -362,8 +464,25 @@ class Card:
     show_words: bool = True
 
 
+# In the list of clashing files, an installed package that stays as it is. This is
+# the same in every language (measured in German).
+_INSTALLED = re.compile(r"^\s*(\S+)-[^-\s]+-[^-\s]+ \(@System\)\s*$", re.MULTILINE)
+
 _STOP = "Stop the update"
 _NOTHING_YET = "Nothing has been installed yet."
+
+
+def _in_the_way(words: str) -> str:
+    """What to do about the installed packages in a list of clashing files."""
+    names = list(dict.fromkeys(_INSTALLED.findall(words)))
+    if not names:
+        return ""
+    it = _it(names)
+    return (
+        f" If this comes up again, {names_text(names)} may be left over from a software "
+        f"source you no longer use. Clean up in the menu lists {it} then, and you can "
+        f"remove {it} there."
+    )
 
 
 def during(question: Question, times: int = 1) -> Card | None:
@@ -430,7 +549,7 @@ def during(question: Question, times: int = 1) -> Card | None:
             f"{_NOTHING_YET} Going on would overwrite a file of one program with that "
             "of another, and the first may stop working. This is a mistake in the "
             "packages that a later update can put right, so stop here and update "
-            "again in a few days.",
+            f"again in a few days.{_in_the_way(question.words)}",
             (
                 Answer(_STOP, second, suggested=True, stops=True),
                 Answer("Overwrite and go on", first),

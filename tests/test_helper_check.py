@@ -26,6 +26,8 @@ _loader.exec_module(helper_check)
 def main_env(monkeypatch):
     """Isolate main(): no real argv, no real PackageKit, no real status file."""
     monkeypatch.setattr(helper_check.sys, "argv", ["check"])
+    # An update may be running on this computer while the tests do.
+    monkeypatch.setattr(helper_check.packagekit, "lock_holder", lambda *a, **k: None)
     wait_calls = {"n": 0}
 
     def fake_wait(*args, **kwargs):

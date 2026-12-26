@@ -128,6 +128,12 @@ def question_text(z: ZypperResult) -> str:
     going, wanted, unused = z.would_remove, z.still_wanted, _unused(z)
     if not z.settled:
         return f"{NEEDS_A_DECISION} {PUT_OFF_A_QUESTION}"
+    if z.unasked and not going:
+        return (
+            f"These updates would move {names_text(z.supplier_changes)} to another "
+            "supplier. A program can lose features that way, such as support for "
+            f"some kinds of video. {PUT_OFF_A_QUESTION}"
+        )
     if not going:
         return (
             "Some of these updates clash with software you have. Nothing has to "
@@ -414,6 +420,18 @@ def _how_to_answer(z: ZypperResult) -> list[str]:
     full, because the window's list is hidden while the update runs.
     """
     wanted, unused = z.still_wanted, _unused(z)
+    if z.unasked and not wanted:
+        names = z.supplier_changes
+        return [
+            _wrapped(
+                f"{names_text(names, None)} would come from another supplier. zypper, "
+                "the program that installs the updates, does this without asking, "
+                "because Settings allows it. A program can lose features that way, "
+                "such as support for some kinds of video. Before it installs "
+                'anything, zypper lists every change and asks "Continue?". To keep '
+                f"{_it(names)}, type n and press Enter: nothing is installed."
+            )
+        ]
     if z.unasked:
         it = _it(wanted)
         return [

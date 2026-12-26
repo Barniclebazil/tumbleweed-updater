@@ -424,11 +424,13 @@ class ChoicePane(QWidget):
         self._why = _text_label()
         self._why.setContentsMargins(0, 0, 0, 4)
         self._layout.addWidget(self._why)
+        # Takes what the list would, before an answer is selected.
+        self._layout.addStretch(1)
         self.choice: Choice | None = None
         self.pick: Pick | None = None
         self.cards: list[ChoiceCard] = []
 
-    def show_choice(self, choice: Choice, pick: Pick) -> None:
+    def show_choice(self, choice: Choice, pick: Pick | None) -> None:
         if choice != self.choice:
             # The box explains a card that is about to go, and only that card
             # could close it.
@@ -442,10 +444,10 @@ class ChoicePane(QWidget):
             for card in self.cards:
                 card.chosen.connect(self._choose)
                 card.explain.connect(lambda on, c=card: self._explain(c, on))
-                self._layout.addWidget(card)
+                self._layout.insertWidget(self._layout.count() - 1, card)
         self._select(pick)
 
-    def _select(self, pick: Pick) -> None:
+    def _select(self, pick: Pick | None) -> None:
         self.pick = pick
         for card in self.cards:
             card.radio.setChecked(card.option.pick is pick)
@@ -475,7 +477,8 @@ class ChoicePane(QWidget):
         moves = {Qt.Key_Up: -1, Qt.Key_Down: 1}
         if event.key() in moves and self.cards:
             picks = [card.option.pick for card in self.cards]
-            place = min(max(picks.index(self.pick) + moves[event.key()], 0), len(picks) - 1)
+            place = picks.index(self.pick) + moves[event.key()] if self.pick in picks else 0
+            place = min(max(place, 0), len(picks) - 1)
             self.cards[place].radio.setFocus()
             self._choose(picks[place])
             return
@@ -832,7 +835,11 @@ class RunView(QWidget):
     # -- what the window calls ------------------------------------------------ #
 
     def show_choice(
-        self, choice: Choice, pick: Pick, steps: list[Step], groups: list[Group]
+        self,
+        choice: Choice,
+        pick: Pick | None,
+        steps: list[Step],
+        groups: list[Group] | None,
     ) -> None:
         if choice != self.choice.choice:
             self.choice.show_choice(choice, pick)

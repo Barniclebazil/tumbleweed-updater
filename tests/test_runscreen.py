@@ -51,14 +51,16 @@ def test_the_work_is_what_the_chosen_answer_does():
 
 
 def test_steps_with_nothing_to_do_are_left_out():
-    names = lambda w: [s.name for s in runscreen.steps(w, Mode.CHOICE)]
+    names = lambda w, mode=Mode.RUNNING: [s.name for s in runscreen.steps(w, mode)]
     everything = _work(pick=Pick.EVERYTHING, confirm=True, flatpaks=[GIMP], firmware=[MOUSE])
-    assert names(everything) == [
+    assert names(everything, Mode.CHOICE) == [
         "Your choice", "Get ready", "Confirm", "Download", "Install", "Finish off",
         "Flatpak apps", "Firmware",
     ]
     assert names(Work(system=False, flatpaks=[GIMP])) == ["Flatpak apps"]
     assert "Download" not in names(Work([GONE]))
+    # Before an answer is selected there is nothing to download yet.
+    assert names(Work(), Mode.CHOICE) == ["Your choice", "Get ready"]
 
 
 def test_the_marks_follow_the_stage():

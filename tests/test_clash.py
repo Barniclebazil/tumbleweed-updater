@@ -44,11 +44,21 @@ class Zypper:
         # A package on offer and its version, and what it replaces: "old = 1-1".
         self.obsoleting = {}
         self.files = {}
+        # The supplier of each installed package, and whether each source is on.
+        self.vendors = {}
+        self.sources = {"http://ftp.example.org/packman/suse/": True}
 
     def run(self, argv, **kw):
         self.calls.append(argv)
         env = kw.get("env") or {}
-        if argv[0] == "rpm":
+        if argv[0] == "rpm" and "VENDOR" in argv[3]:
+            text = "".join(f"{n}\t{self.vendors[n]}\n" for n in argv[4:] if n in self.vendors)
+        elif "repos" in argv:
+            text = "<stream><repo-list>" + "".join(
+                f'<repo alias="r{i}" name="r{i}" enabled="{int(on)}"><url>{url}</url></repo>'
+                for i, (url, on) in enumerate(self.sources.items())
+            ) + "</repo-list></stream>"
+        elif argv[0] == "rpm":
             text = "".join(
                 f"{n}\t{path}\n" for n in argv[4:] for path in self.files.get(n, [])
             )
@@ -293,3 +303,155 @@ def test_what_stays_leaves_out_what_is_added():
         kept=[],
     )
     assert [p.name for p in z.held] == ["lib"]
+
+
+# -- several problems at once, and the suppliers of extra codecs --------------- #
+
+PACKMAN = "http://packman.links2linux.de"
+# zypper 1.14.101, 26/12/2026, shortened. It asks about the first only.
+SEVERAL = """<stream>
+<message type="info">3 Problems:</message>
+<message type="info">Problem: 1: the to be installed plasma-part0-6-6100.x86_64 requires &apos;libQt6Core(PRIVATE_6.10.0)&apos;, but this requirement cannot be provided
+not installable providers: libQt6Core6-6.10.0-1.x86_64[oss]
+</message>
+<message type="info">Problem: 2: nothing provides &apos;some-long-name&apos; needed by the to be installed brand-new-1-1.noarch</message>
+<message type="info">Problem: 3: the installed fcitx-qt6-1.2.7-1.x86_64 requires &apos;libQt6Gui(PRIVATE_6.9.2)&apos;, but this requirement cannot be provided
+deleted providers: libQt6Gui6-6.9.2-1.x86_64
+</message>
+<prompt id="1"><description>Problem: 1: Detailed information:
+- the installed plasma-part0-6-692.x86_64 does not belong to a distupgrade repository and must be replaced
+ Solution 1: deinstallation of not-this-one-6-692.x86_64
+</description><text>Choose from above solutions by number or cancel</text></prompt></stream>"""
+
+
+def test_every_package_in_the_list_of_problems_is_found():
+    assert clash._named(SEVERAL) == {
+        "plasma-part0", "libQt6Core6", "brand-new", "fcitx-qt6", "libQt6Gui6",
+    }
+    assert clash._named("<not xml") == set()
+
+
+def test_keeping_takes_all_that_is_named_when_no_solution_only_keeps(zypper):
+    """The fcitx-qt6 case: one package per round would never get there."""
+    installed = ["plasma-part0", "libQt6Core6", "fcitx-qt6", "libQt6Gui6"]
+    zypper.vendors = dict.fromkeys(installed, "openSUSE")
+    rounds = []
+
+    def dup(argv, pinned):
+        rounds.append(pinned)
+        return _summary(to_upgrade=["free"]) if set(installed) <= pinned else SEVERAL
+
+    zypper.dup = dup
+    result, pinned = clash.keep(["fcitx-qt6"])
+    assert [p.name for p in result.packages] == ["free"] and len(rounds) == 2
+    # One that is not installed cannot be kept at the version it has.
+    assert pinned == sorted(installed)
+
+
+def test_after_some_rounds_keeping_no_longer_goes_one_by_one(zypper):
+    many = [f"part{i}" for i in range(60)]
+    zypper.vendors = dict.fromkeys(many, "openSUSE")
+    problems = "".join(
+        f"<message type='info'>Problem: {i}: problem with the installed {name}-1-1.noarch</message>"
+        for i, name in enumerate(many)
+    )
+    rounds = []
+
+    def dup(argv, pinned):
+        rounds.append(pinned)
+        left = [name for name in many if name not in pinned]
+        if not left:
+            return _summary(to_upgrade=["free"])
+        question = QUESTION.format(f" Solution 1: keep obsolete {left[0]}-1-1.noarch\n")
+        return question.replace("<stream>", f"<stream>{problems}")
+
+    zypper.dup = dup
+    assert clash.keep(["prog"]) is not None
+    assert len(rounds) == clash.CAREFUL_ROUNDS + 2
+
+
+def _codecs(argv, pinned):
+    """Packman's codec cannot be installed today, only openSUSE's can."""
+    if "codec" in pinned:
+        return _summary(100, to_upgrade=["free"])
+    if sources.SETTLE in argv or "--allow-vendor-change" in argv:
+        return _summary(500, to_downgrade=["codec"], to_upgrade=["free"], to_change_vendor=["codec"])
+    return QUESTION.format("Problem: 1: problem with the installed codec-1-1.x86_64\n")
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_the_supplier_of_extra_codecs_is_told_from_the_packages(zypper, on):
+    zypper.dup = _codecs
+    zypper.vendors = {"codec": PACKMAN, "free": "openSUSE"}
+    zypper.sources = {"http://ftp.example.org/packman/suse/": on, "http://o.org/oss/": True}
+    z = check_zypper()
+    clash.explain(z)
+    assert z.suppliers == {"Packman": on}
+
+
+def test_a_player_named_only_in_the_problem_counts_too(zypper):
+    """It is up to date itself, but holds back what openSUSE builds on it."""
+    lag = (
+        "Problem: 1: the to be installed phonon-vlc-0.12-2.noarch requires 'vlc-noX', but "
+        "this requirement cannot be provided\n"
+        "not installable providers: vlc-noX-3.0.21-1.1.x86_64[oss]\n"
+        " Solution 1: keep obsolete phonon-vlc-0.12-1.noarch\n"
+    )
+
+    def dup(argv, pinned):
+        if sources.SETTLE in argv:
+            return _summary(to_upgrade=["free"], to_remove=["phonon-vlc"])
+        return _summary(to_upgrade=["free"]) if pinned else QUESTION.format(lag)
+
+    zypper.dup = dup
+    zypper.vendors = {"phonon-vlc": "openSUSE", "vlc-noX": "VideoLAN Project (http://www.videolan.org)"}
+    zypper.sources = {"https://download.videolan.org/SuSE/Tumbleweed": True}
+    z = check_zypper()
+    clash.explain(z)
+    assert z.at_stake == ["phonon-vlc"] and z.suppliers == {"VideoLAN": True}
+
+
+def test_codecs_are_not_lost_without_a_question(zypper):
+    """Although Settings lets packages switch supplier."""
+    allow = ["--allow-vendor-change"]
+    zypper.dup = _codecs
+    zypper.vendors = {"codec": PACKMAN}
+    z = check_zypper(allow)
+    clash.explain(z, allow)
+    assert z.needs_decision and z.unasked and z.count == 0
+    assert z.at_stake == z.supplier_changes == ["codec"] and z.suppliers == {"Packman": True}
+    assert [p.name for p in z.kept] == ["free"]
+
+
+@pytest.mark.parametrize(
+    "vendor, on",
+    [
+        (PACKMAN, False),  # Packman was given up: this is how to leave it
+        ("openSUSE", True),  # to Packman, which is what the setting is for
+    ],
+)
+def test_other_switches_are_still_made_where_settings_allow_them(zypper, vendor, on):
+    allow = ["--allow-vendor-change"]
+    zypper.dup = _codecs
+    zypper.vendors = {"codec": vendor}
+    zypper.sources = {"http://ftp.example.org/packman/suse/": on}
+    z = check_zypper(allow)
+    clash.explain(z, allow)
+    assert not z.needs_decision and z.count == 2
+
+
+def test_what_the_computer_and_the_app_cannot_do_without():
+    names = ["kate", "systemd", "python3-pyside6", "glibc-32bit"]
+    assert clash.vital(names) == ["systemd", "python3-pyside6"]
+
+
+def test_what_only_this_app_uses_does_not_go_unasked(zypper):
+    """rpm sees no use for it when the app came from "make install"."""
+    zypper.dup = lambda argv, pinned: (
+        _summary(to_upgrade=["lib"])
+        if "python3-pyte" in pinned
+        else _summary(to_upgrade=["lib"], to_remove=["python3-pyte"])
+    )
+    z = check_zypper()
+    clash.explain(z)
+    assert z.needs_decision and z.unasked and z.still_wanted == ["python3-pyte"]

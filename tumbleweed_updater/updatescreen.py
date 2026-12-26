@@ -50,7 +50,7 @@ class UpdateScreen(QObject):
         self.pick: Pick | None = None
         self.offer_restart = False
         self._restart = False
-        self._offered: Callable[[Pick], Work] | None = None
+        self._offered: Callable[[Pick | None], Work] | None = None
         self._at_stake: list[str] = []
         self._groups: list[Group] = []
         self._card: Card | None = None
@@ -71,10 +71,10 @@ class UpdateScreen(QObject):
 
     @property
     def option(self) -> Option | None:
-        """The answer selected on the choice screen."""
+        """The answer selected on the choice screen, if there is one yet."""
         if self.mode is not Mode.CHOICE:
             return None
-        return next(o for o in self.choice.options if o.pick is self.pick)
+        return next((o for o in self.choice.options if o.pick is self.pick), None)
 
     def offer(
         self,
@@ -94,7 +94,7 @@ class UpdateScreen(QObject):
         self.choice = choice
         self._offered = lambda pick: runscreen.work(
             z,
-            next(o for o in choice.options if o.pick is pick),
+            next((o for o in choice.options if o.pick is pick), None),
             system=True,
             confirm=confirm,
             flatpaks=flatpaks,
@@ -238,7 +238,9 @@ class UpdateScreen(QObject):
         if self.mode is None:
             return
         if self.mode is Mode.CHOICE:
-            self.view.show_choice(self.choice, self.pick, self._steps(), self._groups)
+            # There is nothing to list until an answer is selected.
+            groups = self._groups if self.pick else None
+            self.view.show_choice(self.choice, self.pick, self._steps(), groups)
         elif self.mode is Mode.FINISHED:
             notes = runscreen.finished_notes(
                 script_failed=self._runner.script_failed, notes=self._runner.notes

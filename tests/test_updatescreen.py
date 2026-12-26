@@ -772,3 +772,33 @@ def test_a_window_in_the_background_keeps_its_accent():
     palette.setColor(QPalette.Inactive, QPalette.Highlight, QColor("#592f23"))
     palette.setCurrentColorGroup(QPalette.Inactive)
     assert _Colours.of(palette).accent == QColor("#ab4f32")
+
+
+def test_without_a_recommendation_the_user_picks_first(desk):
+    z = ZypperResult(needs_decision=True, settled=[GONE, LIB], still_wanted=["prog"])
+    w = desk.open(z, dup_non_interactive=True)
+    page = w._screen.view.choice
+    assert w._screen.mode is Mode.CHOICE and w._screen.pick is None
+    assert not w._btn_update.isEnabled() and not page.cards[0].radio.isChecked()
+    # The page does not spread out over the empty place of the list.
+    assert page.cards[0].height() <= page.cards[0].sizeHint().height() + 40
+    # Nothing is listed as if it were about to happen.
+    assert w._screen.view.list.isHidden()
+    w._on_update_clicked()
+    assert not desk.commands()
+
+    QTest.keyClick(page, Qt.Key_Down)
+    assert w._screen.pick is Pick.EVERYTHING and w._btn_update.isEnabled()
+    assert not w._screen.view.list.isHidden()
+    w._btn_update.click()
+    desk.to_the_end()
+    assert "--remove=prog" in desk.commands()[0]
+
+
+def test_where_all_there_is_to_do_is_wait(desk):
+    systemd = Package("systemd", Action.REMOVE, "", "1-1", "noarch")
+    w = desk.open(ZypperResult(needs_decision=True, settled=[systemd, LIB], still_wanted=["systemd"]))
+    assert w._screen.mode is Mode.CHOICE and w._screen.view.choice.cards == []
+    assert not w._btn_update.isEnabled() and not w._btn_tomorrow.isHidden()
+    QTest.keyClick(w._screen.view.choice, Qt.Key_Down)
+    assert w._screen.pick is None

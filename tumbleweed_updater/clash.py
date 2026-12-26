@@ -14,16 +14,40 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import xml.etree.ElementTree as ET
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 
-from . import leftovers, mirrorspeed, unneeded
+from . import leftovers, mirrorspeed, repos, unneeded
 from .sources import SETTLE, Action, Package, ZypperResult, dry_run, removals
 
-# How often keep() may find something more that has to stay. Two rounds settled
-# the clash it was written for, which held 31 packages back.
+# How often keep() may find something more that has to stay.
 MOST_ROUNDS = 20
+# For this many rounds it follows zypper's first solution. After that it takes
+# everything zypper names: a program that needs the old Qt would otherwise take a
+# round for almost every package that uses Qt. Measured, both hold back the same.
+CAREFUL_ROUNDS = 2
+
+# Without these the computer does not start, or cannot be updated or put right.
+ESSENTIAL = frozenset(
+    "aaa_base bash btrfsprogs coreutils coreutils-systemd dbus-broker dracut "
+    "filesystem glibc grub2 grub2-x86_64-efi grub2-x86_64-efi-bls libzypp "
+    "openSUSE-release pam pkexec polkit rpm shadow shim sudo systemd systemd-boot "
+    "udev util-linux util-linux-systemd zypper".split()
+)
+# And without these this app does not. It runs on the system's own Python.
+_PYTHON = f"python{sys.version_info.major}{sys.version_info.minor}"
+OWN = frozenset(
+    f"{python}-{module}" for python in ("python3", _PYTHON) for module in ("pyside6", "pyte")
+) | {"tumbleweed-updater"}
+
+# Suppliers of the codecs that openSUSE leaves out, and of the players built with
+# them. The word is in the supplier's name and in the address of its sources.
+# They follow openSUSE by some days, which is what most clashes about video come
+# from (docs/design/choices.md, section 2.6).
+EXTRA_SUPPLIERS = {"Packman": "packman", "VideoLAN": "videolan"}
+ALLOW_SUPPLIERS = "--allow-vendor-change"
 
 # A package name, and nothing that a pattern would match.
 VALID_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
@@ -39,6 +63,8 @@ solvable_name: {}
 
 _SOLUTION = re.compile(r"^ Solution \d+: ", re.MULTILINE)
 _KEEP = re.compile(r"keep obsolete (\S+)-[^-\s]+-[^-\s]+")
+# A package in zypper's description of a problem: "vlc-3.0.24-1.2.x86_64[oss]".
+_PACKAGE = re.compile(r"(?<!\S)([A-Za-z0-9]\S*)-[^-\s]+-[^-\s]+")
 
 
 def _read(path: str) -> str:
@@ -93,6 +119,65 @@ def _what_has_to_stay(xml_text: str) -> set[str]:
     return set()
 
 
+def _named(xml_text: str) -> set[str]:
+    """What zypper names when it describes the problems, by package name.
+
+    With several problems it lists them all, although it asks only about the
+    first. Words that are no package may be among these. Read in English."""
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return set()
+    texts = [m.text or "" for m in root.iter("message")]
+    texts = [text for text in texts if text.startswith("Problem: ")]
+    description = root.findtext(".//prompt/description") or ""
+    texts.append(_SOLUTION.split(description)[0])
+    return {name for text in texts for name in _PACKAGE.findall(text)}
+
+
+def _vendors(names: Iterable[str]) -> dict[str, str]:
+    """The supplier of each of *names* that is installed."""
+    names = sorted(names)
+    listing = leftovers._rpm("-q", "--qf", r"%{NAME}\t%{VENDOR}\n", *names) if names else ""
+    pairs = (line.partition("\t") for line in (listing or "").splitlines())
+    return {name: vendor for name, tab, vendor in pairs if tab}
+
+
+def _from_extra(names: Iterable[str]) -> dict[str, str]:
+    """Those of *names* that came from one of EXTRA_SUPPLIERS, and from which."""
+    return {
+        name: supplier
+        for name, vendor in _vendors(names).items()
+        for supplier, word in EXTRA_SUPPLIERS.items()
+        if word in vendor.lower()
+    }
+
+
+def _switched_on(suppliers: Iterable[str]) -> dict[str, bool]:
+    """Whether a software source of each of *suppliers* is in use here.
+
+    Empty if that cannot be told."""
+    suppliers = sorted(set(suppliers))
+    found = repos.list_repos() if suppliers else None
+    if found is None or found.error:
+        return {}
+    on = [f"{r.url} {r.alias} {r.name}".lower() for r in found.repos if r.enabled]
+    return {s: any(EXTRA_SUPPLIERS[s] in text for text in on) for s in suppliers}
+
+
+def _leaving(result: ZypperResult) -> list[str]:
+    """The packages that would lose their extra codecs in *result*: they change
+    supplier although the source they came from is still in use."""
+    extra = _from_extra(result.supplier_changes)
+    on = _switched_on(extra.values())
+    return [name for name in result.supplier_changes if on.get(extra.get(name))]
+
+
+def vital(names: Iterable[str]) -> list[str]:
+    """Those of *names* that must never be removed to settle a clash."""
+    return [name for name in names if name in ESSENTIAL or name in OWN]
+
+
 def keep(
     names: list[str], solver_args: list[str] | None = None
 ) -> tuple[ZypperResult, list[str]] | None:
@@ -102,7 +187,7 @@ def keep(
     except what is replaced under another name.
     """
     pinned = set(names)
-    for _ in range(MOST_ROUNDS):
+    for turn in range(MOST_ROUNDS):
         try:
             with pins(sorted(pinned)) as env:
                 trial, xml_text = dry_run(solver_args, env={**env, "LC_ALL": "C"})
@@ -112,9 +197,12 @@ def keep(
             return None
         if trial.needs_decision:
             more = _what_has_to_stay(xml_text) - pinned
+            if turn >= CAREFUL_ROUNDS or not more:
+                more |= set(_vendors(_named(xml_text) - pinned))
         else:
             trial.replaced = replaced(trial)
             more = set(removals(trial.packages)) - set(trial.replaced) - pinned
+            more |= set(_leaving(trial)) - pinned
             if not more:
                 if set(removals(trial.packages)) & pinned:
                     return None
@@ -171,8 +259,9 @@ def _files(names: list[str]) -> dict[str, list[str]]:
 
 def _wanted(going: list[str], files: dict[str, list[str]]) -> list[str]:
     """Those of *going* that are still in use. A service runs unseen, so a
-    package with one counts whoever installed it."""
-    wanted = set(leftovers.still_wanted(going))
+    package with one counts whoever installed it. rpm does not know what this app
+    uses if it was put here by "make install"."""
+    wanted = {*leftovers.still_wanted(going), *vital(going)}
     return [
         name
         for name in going
@@ -183,39 +272,36 @@ def _wanted(going: list[str], files: dict[str, list[str]]) -> list[str]:
 def explain(result: ZypperResult, solver_args: list[str] | None = None) -> None:
     """Fill in what each answer to the question in *result* comes to.
 
-    Also turns a removal that zypper would not ask about into a question, if the
-    package is still wanted. If a dry run fails, *result* is left as it was, and
-    the window says only that there is a question. The clash measured on
-    26/12/2026 took about 3s.
+    Also makes a question of two things zypper would do without asking: removing
+    a package that is still wanted, and replacing packages with extra codecs
+    because their supplier is behind, where Settings allow another supplier. If a
+    dry run fails, *result* is left as it was, and the window says only that there
+    is a question. The clash measured on 26/12/2026 took about 3s.
     """
+    solver_args = solver_args or []
+    allowed = ALLOW_SUPPLIERS in solver_args
+    named: set[str] = set()
+    trial = result
     if result.needs_decision:
-        trial, _ = dry_run([*(solver_args or []), SETTLE])
+        trial, _ = dry_run([*solver_args, SETTLE])
         if trial.error or trial.needs_decision:
             return
-        trial.replaced = replaced(trial)
-        going = [n for n in removals(trial.packages) if n not in trial.replaced]
-        files = _files(going) if going else {}
-        wanted = _wanted(going, files) if going else []
-    else:
-        trial = result
-        if not removals(result.packages):
-            return
-        result.replaced = replaced(result)
-        going = [n for n in removals(result.packages) if n not in result.replaced]
-        files = _files(going) if going else {}
-        wanted = _wanted(going, files) if going else []
-        if not wanted:
+        # Once more for zypper's description, in the language _named() reads.
+        named = _named(dry_run(solver_args, env={**os.environ, "LC_ALL": "C"})[1])
+
+    # Where the user lets packages switch supplier, that alone is no question.
+    changes = _leaving(trial) if allowed else list(trial.supplier_changes)
+    trial.replaced = replaced(trial)
+    going = [n for n in removals(trial.packages) if n not in trial.replaced]
+    files = _files(going) if going else {}
+    wanted = _wanted(going, files) if going else []
+    if not result.needs_decision:
+        if not wanted and not (allowed and changes):
             return
         result.needs_decision = result.unasked = True
-        # Only a real question is about suppliers: this one was allowed.
-        result.supplier_changes = []
 
     result.settled, result.settled_download = trial.packages, trial.download_size
-    if "--allow-vendor-change" in (solver_args or []):
-        # The user lets packages switch supplier, so that is no question.
-        result.supplier_changes = []
-    else:
-        result.supplier_changes = list(trial.supplier_changes)
+    result.supplier_changes = changes
     result.replaced = list(trial.replaced)
     result.still_wanted = wanted
     result.commands = {
@@ -226,6 +312,8 @@ def explain(result: ZypperResult, solver_args: list[str] | None = None) -> None:
     if result.unasked:
         result.packages, result.download_size, result.space_diff = [], 0, 0
     if result.at_stake:
+        extra = _from_extra(named.union(result.at_stake))
+        result.suppliers = _switched_on(extra.values())
         answer = keep(result.at_stake, solver_args)
         if answer is not None:
             result.kept = answer[0].packages

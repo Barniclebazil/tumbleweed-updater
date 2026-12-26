@@ -155,3 +155,15 @@ def test_the_terminal_warns_of_a_removal_zypper_does_not_ask_about():
     assert "No software source has steam any more" in text
     assert 'asks "Continue?". To keep it, type n' in text
     assert "numbered solutions" not in text
+
+
+def test_a_silent_change_of_supplier_is_named_in_the_terminal():
+    """Reached with options in Settings that install nothing."""
+    z = ZypperResult(
+        needs_decision=True, unasked=True, settled=[Package("codec", Action.DOWNGRADE, "1", "2")],
+        supplier_changes=["codec"],
+    )
+    text = _introduction(z)
+    assert "codec would come from another supplier" in text and "type n" in text
+    assert "numbered solutions" not in text
+    assert "to another supplier" in wording.question_text(z)

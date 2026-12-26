@@ -112,7 +112,8 @@ class ZypperResult:
     still_wanted: list[str] = field(default_factory=list)
     # zypper would not ask: it removes a package that no software source has
     # as soon as an update breaks what that package needs (measured, 1.14.101).
-    # The check asks instead, if the package is still wanted.
+    # The check asks instead, if the package is still wanted. It also asks when
+    # packages would lose their extra codecs, see clash.explain().
     unasked: bool = False
     # The other answer: what the update installs if those packages stay. See
     # clash.keep(). None when it could not be worked out.
@@ -120,6 +121,9 @@ class ZypperResult:
     kept_download: int = 0
     # Packages that would come from another supplier (vendor) than now.
     supplier_changes: list[str] = field(default_factory=list)
+    # The suppliers of extra codecs that the question is about, such as Packman,
+    # and whether a software source of theirs is switched on (clash.explain).
+    suppliers: dict[str, bool] = field(default_factory=dict)
     # Removed only because something going in takes their place.
     replaced: list[str] = field(default_factory=list)
     # The commands in the packages that would go, by package.
@@ -393,23 +397,21 @@ def dry_run(
 
     *solver_args* come from dupargs.SOLVER_FLAGS, plus SETTLE, and nowhere
     else. *env* is added to ours."""
+    argv = ["zypper", "--non-interactive", "--no-refresh", "--xmlout"]
+    argv += ["dup", "--dry-run", "--details", *(solver_args or [])]
     try:
-        proc = subprocess.run(
-            [
-                "zypper",
-                "--non-interactive",
-                "--no-refresh",
-                "--xmlout",
-                "dup",
-                "--dry-run",
-                "--details",
-                *(solver_args or []),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env={**os.environ, **env} if env else None,
-        )
+        # A second time only if zypper crashed: 1.14.101 did in 6 of 240 dry runs
+        # of one clash, at random (docs/design/choices.md, section 5).
+        for _ in range(2):
+            proc = subprocess.run(
+                argv,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                env={**os.environ, **env} if env else None,
+            )
+            if proc.returncode >= 0:
+                break
     except FileNotFoundError:
         return ZypperResult(error="zypper is not installed"), ""
     except subprocess.TimeoutExpired:

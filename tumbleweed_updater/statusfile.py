@@ -105,6 +105,7 @@ def _zypper_out(z: ZypperResult) -> dict:
         "kept": None if z.kept is None else _packages_out(z.kept),
         "kept_download": z.kept_download,
         "supplier_changes": list(z.supplier_changes),
+        "suppliers": dict(z.suppliers),
         "replaced": list(z.replaced),
         "commands": {name: list(found) for name, found in z.commands.items()},
     }
@@ -129,6 +130,9 @@ def _zypper_in(z: dict) -> ZypperResult:
         kept=None if kept is None else _packages_in(kept),
         kept_download=int(z.get("kept_download", 0) or 0),
         supplier_changes=_names(z.get("supplier_changes")),
+        suppliers={
+            str(name): bool(on) for name, on in (z.get("suppliers") or {}).items()
+        },
         replaced=_names(z.get("replaced")),
         commands={
             str(name): _names(found)

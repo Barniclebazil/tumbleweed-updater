@@ -134,6 +134,15 @@ def test_check_zypper_other_error_not_flagged_locked(monkeypatch):
     assert res.error and "invalid" in res.error
 
 
+def test_a_dry_run_that_crashes_is_repeated_once(monkeypatch):
+    codes = [-11, 0]
+    crashed = lambda code: subprocess.CompletedProcess([], code, "" if code else "<stream/>", "")
+    monkeypatch.setattr(sources.subprocess, "run", lambda *a, **k: crashed(codes.pop(0)))
+    assert check_zypper().error is None and codes == []
+    codes += [-11, -11, 0]
+    assert check_zypper().error and codes == [0]
+
+
 def test_flatpak_parser():
     text = "Application\tVersion\tBranch\tOrigin\n" \
            "org.kde.Kdenlive\t24.12.0\tstable\tflathub\n" \

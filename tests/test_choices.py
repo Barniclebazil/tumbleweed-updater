@@ -62,6 +62,8 @@ def test_waiting_is_the_advice_when_nothing_can_be_kept():
     choice = before(_clash(wanted=["prog"], kept=None))
     assert [o.pick for o in choice.options] == [Pick.EVERYTHING]
     assert not choice.options[0].suggested and choices.WAITING_IS_BETTER in choice.why
+    # So the user has to pick it, rather than find it picked.
+    assert choice.first is None
     # Leftovers can go all the same.
     assert before(_clash(kept=None)).options[0].suggested
 
@@ -186,3 +188,101 @@ def test_an_unknown_question_goes_to_the_terminal():
 )
 def test_sizes(size, text):
     assert choices.size_text(size) == text
+
+
+# -- what the forum's clashes come to (docs/design/choices.md, section 2.6) ---- #
+
+
+def _codecs(on, **more):
+    """vlc-codecs would go and libvlc would come from openSUSE."""
+    given = {"going": ("vlc-codecs",), "wanted": ["vlc-codecs"], "supplier_changes": ["libvlc"]}
+    return _clash(**{**given, "suppliers": {"Packman": on}, **more})
+
+
+def test_a_clash_with_packman_says_that_it_usually_passes():
+    choice = before(_codecs(True))
+    keep, remove = choice.options
+    assert keep.suggested and choice.first is Pick.KEEP
+    assert "Packman, which is often a few days behind openSUSE" in choice.why
+    assert "libvlc" not in choice.why  # the answers say it
+    assert "1 of these updates comes from another supplier." in remove.text
+    assert "When Packman has caught up" in " ".join(keep.info)
+    info = " ".join(remove.info)
+    assert "no longer want packages from Packman" in info
+    assert "switched off a software source" not in info
+
+
+def test_with_packman_switched_off_it_says_how_to_decide():
+    choice = before(_codecs(False))
+    assert "is not switched on, so they get no updates" in choice.why
+    assert "a few days behind" not in choice.why
+    keep, remove = choice.options
+    assert "caught up" not in " ".join(keep.info)
+    assert "switch that software source on again instead" in " ".join(remove.info)
+
+
+def test_two_sources_of_codecs_are_one_too_many():
+    choice = before(_codecs(True, suppliers={"Packman": True, "VideoLAN": True}))
+    assert "Packman and VideoLAN" in choice.why and "use only one" in choice.why
+
+
+def test_leftovers_from_packman_are_no_reason_to_wait():
+    choice = before(_clash(suppliers={"Packman": True}))
+    assert choice.first is Pick.EVERYTHING and "Packman" not in choice.why
+
+
+def test_only_a_supplier_change_still_names_the_packages():
+    choice = before(_codecs(True, going=(), wanted=(), supplier_changes=["Mesa"]))
+    assert choice.why.startswith("Mesa can only be updated from another supplier")
+    assert "Packman" in choice.why
+
+
+def test_what_no_source_has_any_more_comes_back():
+    choice = before(_clash(wanted=["prog"], unasked=True))
+    assert "until you remove it" in choice.why and choice.first is Pick.KEEP
+    # Then waiting is no advice either.
+    alone = before(_clash(wanted=["prog"], unasked=True, kept=None))
+    assert choices.WAITING_IS_BETTER not in alone.why and alone.first is None
+
+
+def test_losing_the_desktop_is_said_in_so_many_words():
+    going = ("kwin6", "plasma6-session", "sddm-qt6")
+    keep, remove = before(_clash(going=going, wanted=list(going))).options
+    assert keep.suggested
+    assert remove.text.endswith("This removes the Plasma desktop and the login screen.")
+    assert "That includes the Plasma desktop" in " ".join(remove.info)
+
+
+@pytest.mark.parametrize(
+    "name, reason",
+    [("systemd", "This computer needs systemd"), ("python3-pyside6", "This app cannot run without")],
+)
+def test_what_the_computer_needs_cannot_be_removed(name, reason):
+    choice = before(_clash(going=("prog", name)))
+    assert [o.pick for o in choice.options] == [Pick.KEEP] and choice.first is Pick.KEEP
+    assert reason in choice.why
+    # Then there may be nothing to do but wait.
+    choice = before(_clash(going=("prog", name), kept=None))
+    assert choice.options == () and choice.first is None
+    assert choices.WAITING_IS_BETTER in choice.why
+
+
+# zypper 1.14.101 in German, 26/12/2026.
+SAME_FILE = """Überprüfung auf Dateikonflikte läuft: [..Fehler]
+1 Dateikonflikt festgestellt:
+
+File /usr/lib64/gst-lab/libgstsiren.so
+  from install of
+     gstreamer-plugins-bad-1.22.8-2.1.x86_64 (oss)
+  conflicts with file from package
+     gstreamer-plugins-bad-codecs-1.22.5-pm.1.x86_64 (@System)
+
+Fortfahren? [ja/nein] (nein): """
+
+
+def test_the_package_that_is_in_the_way_is_named():
+    text = during(Question(Kind.SAME_FILE, SAME_FILE, 2)).text
+    assert "gstreamer-plugins-bad-codecs may be left over" in text and "Clean up" in text
+    # Between two updates there is nothing to remove.
+    text = during(Question(Kind.SAME_FILE, SAME_FILE.replace("@System", "oss"), 2)).text
+    assert "Clean up" not in text

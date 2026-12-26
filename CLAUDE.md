@@ -145,6 +145,7 @@ Each of these can be broken without a test or an error showing it at once.
     from `run-update --remove=`: the user chose to remove the packages the window
     listed, and a dry run just before the update removes exactly those. Never add it
     to `dupargs.py`. Everything else uses it in dry runs only (`clash.explain()`).
+    `clash.vital()` names what may not be removed even then.
 14. `remove-unneeded` says yes to zypper only when its summary is the removal of
     exactly the packages asked for. zypper removes whatever uses a package along
     with it, unasked. Do not add `--non-interactive` there.

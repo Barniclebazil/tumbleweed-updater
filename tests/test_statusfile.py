@@ -178,6 +178,7 @@ def test_both_answers_survive_the_round_trip(tmp_path):
         kept=[],
         kept_download=3,
         supplier_changes=["codec"],
+        suppliers={"Packman": True, "VideoLAN": False},
         replaced=["old"],
         commands={"steam": ["steam"]},
     )

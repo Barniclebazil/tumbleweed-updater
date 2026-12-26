@@ -201,3 +201,10 @@ def test_a_stop_while_working_it_out_starts_nothing(monkeypatch, world):
     with pytest.raises(SystemExit) as stop:
         _main(monkeypatch, "--window=3")
     assert stop.value.code == 130 and not _dups(world)
+
+
+@pytest.mark.parametrize("name", ["systemd", "python3-pyside6"])
+def test_what_the_computer_needs_is_never_removed(monkeypatch, world, name):
+    """Even if that is exactly what the dry run does and the window asked for."""
+    world["trial"] = ZypperResult(packages=[_removal(name)])
+    assert _not_started(world, _main(monkeypatch, "--window=3", f"--remove={name}"))

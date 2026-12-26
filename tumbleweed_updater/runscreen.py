@@ -132,7 +132,7 @@ def steps(
     *stage* is where the update is, or where it stopped. *left_out* names the
     steps that an update which finished did not get to."""
     lines: list[tuple[Stage | None, str, str]] = []
-    if w.choice:
+    if w.choice or mode is Mode.CHOICE:
         lines.append((None, "Your choice", "" if mode is Mode.CHOICE else w.choice))
     if w.system:
         lines.append((Stage.READY, "Get ready", ""))

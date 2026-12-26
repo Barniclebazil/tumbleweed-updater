@@ -1563,14 +1563,17 @@ class MainWindow(QMainWindow):
         # Not just the runner: a check holds zypper's lock for half a minute
         # at a time, and an update started inside that window is two of our own
         # jobs fighting over it.
+        # Where nothing is recommended, the user has to select an answer first.
+        option = self._screen.option
+        undecided = self._screen.mode is Mode.CHOICE and option is None
         self._btn_update.setEnabled(
-            has and not self._busy_with_the_package_system()
+            has and not undecided and not self._busy_with_the_package_system()
         )
         # One button, one label. It used to change to "Update with X anyway"
         # while the banner offered the other half of a choice; there is no
         # choice to offer any more, because the update gets past an unreachable
         # source by itself.
-        waits = self._keep_and_wait(self._screen.option)
+        waits = self._keep_and_wait(option)
         alone = waits and not (self._screen.work.flatpaks or self._screen.work.firmware)
         self._btn_update.setText("Keep" if alone else wording.UPDATE_BUTTON)
 
