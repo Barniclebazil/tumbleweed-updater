@@ -81,12 +81,12 @@
     <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
   </action>
 
-  <!-- Removing packages nothing needs any more. Plain auth_admin, not
+  <!-- Removing unneeded and orphaned packages. Plain auth_admin, not
        auth_admin_keep: it removes software, so nothing cached may be reusable
        here, and each removal prompts. -->
   <action id="org.opensuse.tumbleweedupdater.remove-unneeded">
-    <description>Remove packages that are no longer needed</description>
-    <message>Authentication is required to remove packages that are no longer needed</message>
+    <description>Remove unneeded and no longer updated packages</description>
+    <message>Authentication is required to remove the selected packages</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>

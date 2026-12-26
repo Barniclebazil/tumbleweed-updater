@@ -1,10 +1,13 @@
-"""Packages that nothing on this computer needs any more, and removing them.
+"""Packages that may as well go: unneeded ones and orphaned ones.
 
 ``zypper packages --unneeded`` names the packages zypper installed because
 something else needed them, and that nothing needs now. It works without a
 password, so the Clean up window calls :func:`find` itself.
 ``helper/remove-unneeded`` calls it again as root, and refuses any package that
 is not in its own answer. Qt-free, because both import it.
+
+``--orphaned`` names those that no active software source has. Somebody may
+have installed one on purpose, so they are a group of their own.
 
 Nobody can tell from here what a person uses. So everything that shows a sign
 of being there for a person, or for something the package database cannot see,
@@ -15,12 +18,13 @@ docs/design/cleanup.md.
 from __future__ import annotations
 
 import fcntl
+import html
 import os
 import re
 import signal
 import subprocess
 import termios
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 
 from . import leftovers
@@ -39,6 +43,10 @@ class Why(Enum):
     OTHER_FILES = "other files"
     NEEDED_BY = "needed by"  # detail: the doubtful package that uses it
     ADDED_TO = "added to"  # detail: the doubtful package it belongs to
+    # Orphans only. The last two cannot be removed from here.
+    NO_SOURCE = "no source"
+    IN_USE = "in use"  # detail: a staying package that uses it
+    SEVERAL = "several"  # versions, and a name does not say which
 
 
 @dataclass(frozen=True)
@@ -61,14 +69,19 @@ class Item:
 class Found:
     leftovers: list[Item] = field(default_factory=list)
     doubtful: list[Item] = field(default_factory=list)
-    # No software source has these any more. For information only: the user may
-    # well have installed them on purpose, from a file.
+    # No active software source has these. Their reason is one of the last
+    # three of Why.
     orphaned: list[Item] = field(default_factory=list)
     error: str | None = None
 
     @property
+    def removable(self) -> list[Item]:
+        orphans = [item for item in self.orphaned if item.why is Why.NO_SOURCE]
+        return [*self.leftovers, *self.doubtful, *orphans]
+
+    @property
     def names(self) -> set[str]:
-        return {item.name for item in (*self.leftovers, *self.doubtful)}
+        return {item.name for item in self.removable}
 
 
 # What this app itself runs on. It may have been installed without a package
@@ -344,6 +357,37 @@ def _sort(names: set[str], system: _System) -> tuple[list[Item], list[Item]]:
     return plain, doubtful
 
 
+def _sort_orphans(orphans: set[str], names: set[str], system: _System) -> list[Item]:
+    """The orphans in order of name, each with whether it can go and why not.
+
+    Unlike the others, an orphan may be used by something that is staying, and
+    zypper would remove that along with it. *names* are the unneeded packages.
+    """
+    reasons = {
+        name: (Why.SEVERAL, "") if name in system.several else (Why.NO_SOURCE, "")
+        for name in orphans
+    }
+    while True:
+        can_go = names | {n for n in orphans if reasons[n][0] is Why.NO_SOURCE}
+        in_use = {
+            name: (Why.IN_USE, min(system.used_by.get(name, set()) - can_go))
+            for name in can_go & orphans
+            if system.used_by.get(name, set()) - can_go
+        }
+        if not in_use:
+            break
+        reasons.update(in_use)
+    return [
+        replace(
+            system.items[name],
+            why=reasons[name][0],
+            detail=reasons[name][1],
+            used_by=frozenset(system.used_by.get(name, set()) & can_go),
+        )
+        for name in sorted(orphans, key=str.lower)
+    ]
+
+
 def find() -> Found:
     """What could be removed, sorted. Reads only."""
     roots, error = _list("--unneeded")
@@ -357,12 +401,8 @@ def find() -> Found:
         return Found(error="rpm could not list the installed packages")
     names = _with_what_only_they_use(set(roots), system)
     plain, doubtful = _sort(names, system)
-    orphaned = [
-        system.items[name]
-        for name in orphans
-        if name in system.items and name not in names
-    ]
-    return Found(plain, doubtful, orphaned)
+    listed_once = {n for n in orphans if n in system.items and n not in names}
+    return Found(plain, doubtful, _sort_orphans(listed_once, names, system))
 
 
 # --------------------------------------------------------------------------- #
@@ -432,6 +472,23 @@ def _is_only(names: list[str], output: str) -> bool:
     )
 
 
+_MESSAGE = re.compile(r'<message type="(\w+)">(.*?)</message>', re.DOTALL)
+
+
+def _reason(output: str) -> str:
+    """What went wrong in zypper's and rpm's words, on one line, or "".
+
+    rpm's own lines say most, and zypper passes them on as information. The
+    parser in sources.py leaves errors out once there is a summary.
+    """
+    said = [
+        html.unescape(text)
+        for kind, text in _MESSAGE.findall(output)
+        if kind == "error" or text.startswith("error:")
+    ]
+    return " ".join(" ".join(said).split())
+
+
 def _still_installed(names: list[str]) -> list[str]:
     """Those of *names* rpm still has. All of them if it cannot say."""
     answer = leftovers._rpm("-qa", "--qf", r"%{NAME}\n")
@@ -488,5 +545,4 @@ def remove(names: list[str]) -> str | None:
     # package whose own clean-up script complained.
     if not _still_installed(names):
         return None
-    said = parse_zypper_dup_xml(output.decode("utf-8", "replace")).error or ""
-    return " ".join(said.split()) or f"zypper exited {code}"
+    return _reason(output.decode("utf-8", "replace")) or f"zypper exited {code}"

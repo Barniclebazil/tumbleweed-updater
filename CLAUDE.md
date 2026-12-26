@@ -15,7 +15,7 @@ file says, update it in the same piece of work.
 | [checking.md](docs/design/checking.md) | status file, package lock, slow servers, unreachable sources, deferral, notifications |
 | [window.md](docs/design/window.md) | module split, layout, banner, Settings, terminal themes |
 | [privileges.md](docs/design/privileges.md) | polkit actions, pkexec, snapshots |
-| [cleanup.md](docs/design/cleanup.md) | the Clean up window: finding, sorting and removing unneeded packages |
+| [cleanup.md](docs/design/cleanup.md) | the Clean up window: finding, sorting and removing unneeded and orphaned packages |
 
 ## What this is
 
@@ -96,7 +96,7 @@ runner.py  command queue            helper/snapshots   list/compare via snapper
 | `autostart.py` | The app's autostart entry and the switch for Plasma's update notifier. | [checking](docs/design/checking.md) |
 | `privileged.py` | Runs the helpers through `pkexec` and explains its failures. | [privileges](docs/design/privileges.md) |
 | `snapshots.py`, `snapshotsdialog.py` | List, compare, roll back and delete snapper snapshots. | [privileges](docs/design/privileges.md) |
-| `unneeded.py`, `cleanupdialog.py` | Find, sort and remove packages that nothing needs any more. | [cleanup](docs/design/cleanup.md) |
+| `unneeded.py`, `cleanupdialog.py` | Find, sort and remove unneeded and orphaned packages. | [cleanup](docs/design/cleanup.md) |
 
 ## Hard rules
 

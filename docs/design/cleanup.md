@@ -2,8 +2,8 @@
 
 Read this before changing `unneeded.py`, `cleanupdialog.py` or
 `helper/remove-unneeded`. Menu → Clean up… lists packages that were installed
-automatically for other software and that nothing needs now, and removes the ones
-the user ticks. It was added after an update clashed over `ghc-skylighting`, which
+automatically for other software and that nothing needs now, and packages that no software source
+has any more. It removes the ones the user ticks. It was added after an update clashed over `ghc-skylighting`, which
 was only there for `ghc-pandoc`, which nothing needed.
 
 ## 1 Terms
@@ -11,13 +11,14 @@ was only there for `ghc-pandoc`, which nothing needed.
 zypper keeps two lists, and they are easily confused:
 
 1. Unneeded (`zypper packages --unneeded`): installed automatically, and no longer
-   required, recommended or supplemented. These are what the window offers.
-2. Orphaned (`zypper packages --orphaned`): in no software source. The user may
-   have installed such a package from a file on purpose, as with Google Earth. The
-   window lists these for information, with no tickbox.
+   required, recommended or supplemented.
+2. Orphaned (`zypper packages --orphaned`): in no active software source. The user
+   may have installed such a package from a file on purpose, as with Google Earth.
+   A source that is only switched off orphans its packages as well.
 
 The user decided that nothing is removed automatically and that nothing is ticked
-when the window opens.
+when the window opens. Orphaned packages were first listed without a tickbox. The
+user asked for one after trying the window.
 
 ## 2 Making the list
 
@@ -60,6 +61,13 @@ The window shows packages with reasons 7 and 8 below the package concerned.
 
 One limitation remains. A program that was compiled or downloaded outside zypper
 may use a library that is listed as a plain leftover. The snapshot is the way back.
+
+Orphaned packages are a group of their own ("No longer updated"). Unlike the others,
+an orphan may be used by something that is staying, and removing it would take that
+as well. `_sort_orphans()` therefore gives a tickbox only to an orphan that is used by
+nothing but packages in the window, and that is installed in one version. The others
+are listed with the reason. The question before a removal says how an orphan could be
+got back, since no software source has it.
 
 ## 4 Ticking
 
@@ -112,12 +120,16 @@ done on a copy of the package database only.
    (841MB). Making the list took 2.3 seconds.
 2. A dry run for `ghc-text` alone listed 110 packages, with exit code 0 and no
    question. Of the 250 packages, 214 would have taken others with them.
-3. For 313 selections made by ticking in the window (each package alone, each group,
+3. For 315 selections made by ticking in the window (each package alone, each group,
    everything, and 60 random sequences of ticking and unticking), zypper's dry run
    matched the selection every time.
 4. At the question, the answer "n" and a terminal that hangs up both gave exit code 4
    and removed nothing. So did hanging up at a question from the solver, which
    `glibc` and a package locked with `zypper addlock` both raise.
 5. `unneeded.remove()` refused `ghc-text` alone, and removed the 95 plain leftovers.
-   Its exit code was 107, because the copy had no `ldconfig` for the packages' own
-   scripts to run.
+   An earlier trial with two packages gave exit code 107 although both were gone,
+   because the copy had no `ldconfig` for the packages' own scripts to run.
+6. For the orphan `google-earth-pro-stable`, the summary was that one package. The
+   removal then failed with exit code 8, because the copy had no `/bin/sh` for the
+   package's uninstall script. zypper asked "Abort, retry, ignore?", the terminal hung
+   up, and the package stayed. A complete removal of an orphan has not been measured.

@@ -223,11 +223,46 @@ def test_two_versions_of_one_package_are_not_offered(system, monkeypatch):
     assert _found(system, "libjasper7").names == set()
 
 
-def test_orphans_are_listed_apart(system):
-    system["--orphaned"] = ["google-earth-pro-stable"]
+def _orphans(system, *names) -> dict:
+    system["--orphaned"] = list(names)
     found = _found(system)
-    assert [i.name for i in found.orphaned] == ["google-earth-pro-stable"]
-    assert found.names == set()
+    can_go = {i.name for i in found.orphaned if i.why is Why.NO_SOURCE}
+    assert found.names == can_go
+    return {i.name: (i.why, i.detail) for i in found.orphaned}
+
+
+def test_an_orphan_can_go_even_if_it_was_asked_for(system):
+    assert _orphans(system, "google-earth-pro-stable") == {
+        "google-earth-pro-stable": (Why.NO_SOURCE, "")
+    }
+
+
+@pytest.mark.parametrize(
+    "name, why",
+    [
+        ("libgmp10", (Why.IN_USE, "pandoc-cli")),
+        ("python313-pyte", (Why.IN_USE, "tumbleweed-updater")),
+        ("kernel-default", (Why.SEVERAL, "")),
+    ],
+)
+def test_an_orphan_that_has_to_stay_says_why(system, name, why):
+    assert _orphans(system, name) == {name: why}
+
+
+def test_orphans_that_only_each_other_use_can_go_together(system):
+    assert _orphans(system, "pandoc-cli", "libgmp10") == {
+        "libgmp10": (Why.NO_SOURCE, ""),
+        "pandoc-cli": (Why.NO_SOURCE, ""),
+    }
+    assert unneeded.find().orphaned[0].used_by == {"pandoc-cli"}
+
+
+def test_an_orphan_used_by_one_that_has_to_stay_stays_too(system, monkeypatch):
+    monkeypatch.setitem(PACKAGES["kernel-default"], "REQUIRENAME", ["libldac2"])
+    monkeypatch.setitem(PACKAGES, "bluedevil6", {})
+    assert _orphans(system, "kernel-default", "libldac2")["libldac2"] == (
+        Why.IN_USE, "kernel-default",
+    )
 
 
 def test_an_unneeded_orphan_is_listed_once(system):
@@ -413,6 +448,22 @@ def test_a_second_question_is_not_answered(zypper):
     zypper.left = ["two"]
     assert unneeded.remove(["one", "two"]) == "zypper exited 8"
     assert zypper.answer == "y"
+
+
+def test_a_failed_removal_gives_rpms_own_reason(zypper):
+    """A real capture, trimmed: a package whose uninstall script would not run."""
+    zypper.says(
+        after='<message type="info">error: %preun(two) scriptlet failed</message>\n'
+        '<message type="info">Checking for running processes</message>\n'
+        '<message type="error">Removal of two failed:\nCan&apos;t go on</message>\n'
+        + QUESTION
+        + "</stream>",
+        code=8,
+    )
+    zypper.left = ["two"]
+    assert unneeded.remove(["one", "two"]) == (
+        "error: %preun(two) scriptlet failed Removal of two failed: Can't go on"
+    )
 
 
 def test_a_failure_before_any_question(zypper):

@@ -31,8 +31,9 @@ Features:
    in a pre/post pair, roll back to one, or delete one (Menu → Snapshots…).
 9. Finds packages that were installed for other software and that nothing needs
    any more, and removes the ones you tick (Menu → Clean up…). Packages you may
-   be using yourself are listed separately, with the reason. `zypper` takes the
-   same snapshots as for an update.
+   be using yourself are listed separately, with the reason, and so are packages
+   that none of your software sources has any more. `zypper` takes the same
+   snapshots as for an update.
 10. Keeps a log of each update. Closing the window to the tray clears the
     terminal, or you can clear it yourself with Clear log. The log of a failed
     update stays until you clear it or start another update. The last 20 logs

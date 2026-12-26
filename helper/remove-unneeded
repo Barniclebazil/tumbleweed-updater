@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Privileged removal of packages that nothing needs any more.
+"""Privileged removal of packages that are unneeded or orphaned.
 
 Runs as root via pkexec, under its own polkit action
 (org.opensuse.tumbleweedupdater.remove-unneeded) with plain ``auth_admin``:
@@ -11,9 +11,9 @@ Usage:
 
 polkit matches only the program path, so the names arrive untrusted. They are
 checked against a list worked out here, as root, by the same code the window
-uses (tumbleweed_updater.unneeded): a package that something still needs, or
-that somebody asked for by name, is refused whatever the caller says. zypper's
-own summary then has to name those packages and nothing else.
+uses (tumbleweed_updater.unneeded): a package that is neither, or that something
+staying still needs, is refused whatever the caller says. zypper's own summary
+then has to name those packages and nothing else.
 
 The snapshots before and after come from snapper-zypp-plugin, as they do for
 an update. Nothing is printed on success; failure is the exit code plus a

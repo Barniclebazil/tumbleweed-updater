@@ -31,7 +31,10 @@ FOUND = Found(
              used_by=frozenset({"pandoc"})),
         _needed_by("text", "regex", "pandoc", "skylighting", "citeproc", "regex"),
     ],
-    orphaned=[Item("google-earth")],
+    orphaned=[
+        Item("google-earth", size=5_000_000, why=Why.NO_SOURCE),
+        Item("old-library", why=Why.IN_USE, detail="vlc"),
+    ],
 )
 
 
@@ -172,11 +175,46 @@ def test_packages_there_for_a_doubtful_one_sit_below_it(make):
     assert dialog._rows["text"].text(3) == "Used by regex, also in this list"
 
 
-def test_orphans_cannot_be_ticked(make):
+def test_an_orphan_can_be_ticked_unless_something_uses_it(make):
     dialog = make()
     group = _group(dialog, cd.ORPHANED)
-    assert group.data(0, Qt.CheckStateRole) is None
-    assert group.child(0).data(0, Qt.CheckStateRole) is None
+    group.setCheckState(0, Qt.Checked)
+    assert dialog.ticked() == ["google-earth"]
+    free, used = group.child(0), group.child(1)
+    assert free.checkState(0) == Qt.Checked
+    assert free.text(3) == "No active software source has it"
+    assert used.data(0, Qt.CheckStateRole) is None
+    assert used.text(3) == "Cannot be removed here: used by vlc"
+
+
+def test_a_group_of_orphans_that_all_have_to_stay_has_no_tickbox(make):
+    dialog = make(Found(orphaned=[Item("old", why=Why.IN_USE, detail="vlc")]))
+    assert _group(dialog, cd.ORPHANED).data(0, Qt.CheckStateRole) is None
+    assert dialog._hint.text() == cd.ORPHANED_WHY
+
+
+@pytest.mark.parametrize(
+    "snapshots_ok, warning",
+    [(True, cd.ORPHANED_WARNING), (False, cd.ORPHANED_NO_SNAPSHOT)],
+)
+def test_the_question_says_how_to_get_an_orphan_back(make, boxes, snapshots_ok, warning):
+    dialog = make(snapshots_ok=snapshots_ok)
+    _tick(dialog, "google-earth")
+    dialog._on_remove()
+    text = boxes["asked"][0][1]
+    assert "Listed under “No longer updated”: google-earth." in text
+    assert warning in text and cd.DOUBTFUL not in text
+    assert dialog._privileged.calls == [["google-earth"]]
+
+
+def test_the_reasons_are_in_view(make):
+    dialog = make()
+    dialog.show()
+    QApplication.processEvents()
+    tree = dialog._tree
+    before = sum(tree.columnWidth(column) for column in range(3))
+    needed = tree.fontMetrics().horizontalAdvance("Includes files that other programs may use")
+    assert tree.viewport().width() - before >= needed
 
 
 def test_removing_asks_first_and_hands_over_the_ticked_names(make, boxes):
@@ -190,7 +228,8 @@ def test_removing_asks_first_and_hands_over_the_ticked_names(make, boxes):
     dialog._on_remove()
     title, text = boxes["asked"][-1]
     assert title == "Remove 3 packages?"
-    assert "2 of them are listed under" in text and cd.WITH_SNAPSHOT in text
+    assert "Listed under “You may be using these”: regex and skylighting." in text
+    assert cd.WITH_SNAPSHOT in text and cd.ORPHANED not in text
     assert [set(c) for c in dialog._privileged.calls] == [
         {"skylighting", "pandoc", "regex"}
     ]
@@ -201,7 +240,7 @@ def test_without_snapshots_the_question_says_so(make, boxes):
     _tick(dialog, "jasper")
     dialog._on_remove()
     text = boxes["asked"][0][1]
-    assert cd.NO_SNAPSHOT in text and "listed under" not in text
+    assert cd.NO_SNAPSHOT in text and "Listed under" not in text
 
 
 def test_it_waits_for_our_other_jobs(make, boxes):

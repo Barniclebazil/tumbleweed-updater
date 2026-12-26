@@ -1,4 +1,4 @@
-"""Clean up window: packages nothing needs any more, for the user to remove.
+"""Clean up window: unneeded and orphaned packages, for the user to remove.
 
 unneeded.find() makes the list and says why a package is doubtful; this shows
 it. Nothing is ticked to begin with. A package can only go together with the
@@ -26,18 +26,28 @@ from . import dialogs
 from .privileged import is_plain
 from .sources import human_bytes
 from .unneeded import Found, Item, Why
+from .wording import names_text
 
 INTRODUCTION = (
-    "These packages were installed automatically for other software, and "
-    "nothing else that is installed needs them now. Open a group to see its "
-    "packages, and tick the ones to remove."
+    "Open a group to see its packages, and tick the ones to remove. They were "
+    "installed automatically for other software, and nothing else that is "
+    "installed needs them now."
 )
 LEFTOVERS = "No sign that anything uses these"
 DOUBTFUL = "You may be using these"
 ORPHANED = "No longer updated"
 ORPHANED_WHY = (
-    "No software source has this package, so it gets no updates. It may be "
-    "something you installed yourself, so it cannot be removed here."
+    "Packages under “No longer updated” are listed because none of your active "
+    "software sources has them. They get no updates. You may have installed "
+    "them yourself."
+)
+ORPHANED_NO_SNAPSHOT = (
+    "To get a package under “No longer updated” back, you would need the file "
+    "you installed it from."
+)
+ORPHANED_WARNING = (
+    "To get a package under “No longer updated” back, you would need the "
+    "snapshot or the file you installed it from."
 )
 SEARCHING = "Looking for packages that are no longer needed…"
 NOTHING_FOUND = "There is nothing to clean up."
@@ -72,6 +82,9 @@ def why_text(item: Item) -> str:
         Why.OTHER_FILES: "Includes files that other programs may use",
         Why.NEEDED_BY: f"Used by {item.detail}, also in this list",
         Why.ADDED_TO: f"Belongs to {item.detail}, also in this list",
+        Why.NO_SOURCE: "No active software source has it",
+        Why.IN_USE: f"Cannot be removed here: used by {item.detail}",
+        Why.SEVERAL: "Cannot be removed here: has several versions",
     }[item.why]
 
 
@@ -90,7 +103,6 @@ class CleanUpDialog(QDialog):
         super().__init__(parent)
         # Qt adds the app name itself; see settingsdialog.py.
         self.setWindowTitle("Clean up")
-        self.resize(920, 560)
         # See snapshotsdialog.py: results must not reach a closed dialog.
         self.setAttribute(Qt.WA_DeleteOnClose)
         self._privileged = privileged
@@ -119,18 +131,24 @@ class CleanUpDialog(QDialog):
         layout.addWidget(self._hint)
 
         self._tree = QTreeWidget()
-        self._tree.setHeaderLabels(["Package", "Size", "What it is", "Why it may be in use"])
+        self._tree.setHeaderLabels(["Package", "Size", "What it is", "Reason"])
         self._tree.setSelectionMode(QAbstractItemView.NoSelection)
         self._tree.setAlternatingRowColors(True)
         header = self._tree.header()
         header.setStretchLastSection(True)
         header.setSectionResizeMode(QHeaderView.Interactive)
         # Fixed, not fitted: the groups start folded, and Qt fits a column to
-        # the rows it can see. The last column takes what is left.
-        for column, characters in enumerate((46, 10, 40)):
-            self._tree.setColumnWidth(
-                column, characters * self.fontMetrics().averageCharWidth()
-            )
+        # the rows it can see. The window is as wide as the columns need in the
+        # user's font, so that the reasons, which come last, are in view.
+        unit = self.fontMetrics().averageCharWidth()
+        columns = (36, 10, 30, 40)
+        for column, characters in enumerate(columns[:-1]):
+            self._tree.setColumnWidth(column, characters * unit)
+        room = self.screen().availableSize()
+        self.resize(
+            min(sum(columns) * unit + 60, room.width() * 9 // 10),
+            min(34 * self.fontMetrics().lineSpacing(), room.height() * 9 // 10),
+        )
         self._tree.itemChanged.connect(self._on_ticked)
         layout.addWidget(self._tree, 1)
 
@@ -194,7 +212,10 @@ class CleanUpDialog(QDialog):
             if not plain:
                 self._hint.setToolTip(f"Technical details:\n{found.error}")
         else:
-            text = INTRODUCTION if self._items else NOTHING_FOUND
+            unneeded = found.leftovers or found.doubtful
+            text = "\n\n".join(
+                [INTRODUCTION] * bool(unneeded) + [ORPHANED_WHY] * bool(found.orphaned)
+            ) or NOTHING_FOUND
             self._hint.setText(f"{self._outcome}\n\n{text}" if self._outcome else text)
 
     def _show(self, found: Found) -> None:
@@ -202,7 +223,7 @@ class CleanUpDialog(QDialog):
         self._tree.clear()
         self._groups = []
         self._rows = {}
-        self._items = {i.name: i for i in (*found.leftovers, *found.doubtful)}
+        self._items = {item.name: item for item in found.removable}
         self._ticked = set()
         self._keeps = {name: set() for name in self._items}
         for item in self._items.values():
@@ -210,11 +231,11 @@ class CleanUpDialog(QDialog):
                 self._keeps[keeper].add(item.name)
         self._add_group(LEFTOVERS, found.leftovers)
         self._add_group(DOUBTFUL, found.doubtful)
-        self._add_group(ORPHANED, found.orphaned, removable=False)
+        self._add_group(ORPHANED, found.orphaned)
         self._ticking = False
         self._update_chosen()
 
-    def _add_group(self, title: str, items: list[Item], removable: bool = True) -> None:
+    def _add_group(self, title: str, items: list[Item]) -> None:
         if not items:
             return
         group = QTreeWidgetItem(
@@ -228,18 +249,19 @@ class CleanUpDialog(QDialog):
             above = item
             while above.why in _BECAUSE_OF_ANOTHER:
                 above = by_name[above.detail]
-            why = why_text(item) if removable else ORPHANED_WHY
+            why = why_text(item)
             row = QTreeWidgetItem([item.name, human_bytes(item.size), item.summary, why])
             for column, text in ((0, f"{item.name} {item.version}"), (2, item.summary), (3, why)):
                 row.setToolTip(column, text)
             (group if above is item else self._rows[above.name]).addChild(row)
-            if removable:
+            if item.name in self._items:
                 row.setData(0, Qt.UserRole, item.name)
                 row.setCheckState(0, Qt.Unchecked)
                 self._rows[item.name] = row
+        removable = by_name.keys() & self._items.keys()
         if removable:
             group.setCheckState(0, Qt.Unchecked)
-            self._groups.append((group, set(by_name)))
+            self._groups.append((group, removable))
 
     # -- ticking ------------------------------------------------------------ #
 
@@ -309,15 +331,17 @@ class CleanUpDialog(QDialog):
             dialogs.show_failure(self, "Could not remove", BUSY)
             return
         size = human_bytes(sum(self._items[name].size for name in names))
-        doubtful = [name for name in names if self._items[name].why]
+        orphans = [n for n in names if self._items[n].why is Why.NO_SOURCE]
+        doubtful = [n for n in names if self._items[n].why and n not in orphans]
         parts = [f"{_packages(len(names))} ({size}) will be removed."]
-        if doubtful:
-            one = len(doubtful) == 1
-            parts.append(
-                f"{len(doubtful)} of them {'is' if one else 'are'} listed under "
-                f"“{DOUBTFUL}”."
-            )
+        for group, title in ((doubtful, DOUBTFUL), (orphans, ORPHANED)):
+            if group:
+                parts.append(
+                    f"Listed under “{title}”: {names_text(group)}."
+                )
         parts.append(WITH_SNAPSHOT if self._snapshots_ok else NO_SNAPSHOT)
+        if orphans:
+            parts.append(ORPHANED_WARNING if self._snapshots_ok else ORPHANED_NO_SNAPSHOT)
         if not dialogs.ask(
             self,
             f"Remove {_packages(len(names))}?",
