@@ -18,6 +18,7 @@ from .clash import OWN, vital
 from .questions import Kind, Question, by_number
 from .sources import Action, Package, ZypperResult
 from .wording import (
+    WAIT_FIRST,
     _it,
     _requires_removing,
     _why_it_is_here,
@@ -54,6 +55,9 @@ class Option:
 class Choice:
     why: str
     options: tuple[Option, ...]
+    # Whether to wait first, and what to do if not. Only for the screen with the
+    # options on it: the reason is shown elsewhere too.
+    advice: str = ""
 
     @property
     def first(self) -> Pick | None:
@@ -185,8 +189,7 @@ def _about_suppliers(z: ZypperResult) -> str:
     if on:
         return (
             f"Some of these packages come from {on[0]}, which is often a few days "
-            "behind openSUSE. A conflict like this usually resolves itself once "
-            f"{on[0]} has caught up."
+            "behind openSUSE."
         )
     return (
         f"Some of these packages come from {names}, but that software source is not "
@@ -362,25 +365,18 @@ def _keep(z: ZypperResult, suggested: bool) -> Option:
 
     works = "stays installed and works as it does" if one else "stay installed and work as they do"
     info = [f"{names_text(named)} {works} now."]
-    if kept:
-        _gone, updated, added = tally(kept, z.replaced)
-        info.append(
-            f"{_installed(updated, added, z.holds_nothing_back)}, and nothing has to be "
-            "removed."
-        )
     if others:
         info.append(
             f"{count(others, 'other package')} also "
             f"{'stays' if others == 1 else 'stay'} at the currently installed version, "
             f"so {'it gets' if others == 1 else 'they get'} no fixes for now."
         )
-    on = _behind(z)
-    if len(on) == 1 and _about_suppliers(z):
-        info.append(f"Once {on[0]} has caught up, all packages are updated as usual.")
     info.append(
-        f"The app holds {what} for a week, and then asks again if the conflict is "
-        "still there. Updates that do not conflict are still offered."
+        "The hold lasts for up to a week. It ends as soon as a check finds that the "
+        "conflict is resolved, and the update is then offered as usual. If the "
+        "conflict is still there after a week, the app asks again."
     )
+    info.append("Updates that do not conflict are still offered in the meantime.")
     return Option(
         Pick.KEEP, title, short, text, suggested, f"If you hold {what}", tuple(info)
     )
@@ -393,10 +389,27 @@ def suggestion(z: ZypperResult) -> Pick | None:
     return Pick.EVERYTHING
 
 
-WAITING_IS_BETTER = (
-    "It is usually better to wait, so choose when to be reminded: a later update may "
-    "not have this conflict."
-)
+def _advice(z: ZypperResult, options: int) -> str:
+    """Wait first, where that can help, and what to do otherwise."""
+    if not options:
+        return f"{WAIT_FIRST} Choose when to be reminded."
+    which = "choose one of the options below" if options > 1 else "select the option below"
+    if _about_suppliers(z):
+        on = _behind(z)
+        if len(on) != 1:
+            # Switched off, or two that conflict with each other: the reason says
+            # what helps, and time does not.
+            return f"To proceed, {which}."
+        wait = (
+            "It is usually best to wait a few days and check again, since a conflict "
+            f"like this often resolves itself once {on[0]} has caught up."
+        )
+    elif z.unasked and z.still_wanted:
+        # Waiting does not bring back what no software source has any more.
+        return f"To proceed, {which}."
+    else:
+        wait = WAIT_FIRST
+    return f"{wait} If you want to proceed now, {which}."
 
 
 def before(z: ZypperResult, snapshots_ok: bool = True) -> Choice | None:
@@ -409,17 +422,13 @@ def before(z: ZypperResult, snapshots_ok: bool = True) -> Choice | None:
         return None
     best = suggestion(z)
     options = []
-    why = _why(z)
     if not vital(z.would_remove):
         options.append(_everything(z, snapshots_ok, best is Pick.EVERYTHING))
     if z.kept is not None and z.at_stake:
         options.append(_keep(z, best is Pick.KEEP))
         if best is Pick.KEEP:
             options.reverse()
-    elif best is None and not (z.unasked and z.still_wanted and options):
-        # Waiting does not bring back what no software source has any more.
-        why += f" {WAITING_IS_BETTER}"
-    return Choice(why, tuple(options))
+    return Choice(_why(z), tuple(options), _advice(z, len(options)))
 
 
 # --------------------------------------------------------------------------- #

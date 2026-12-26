@@ -28,6 +28,13 @@ DEFERRED_QUESTION = (
     "ready to decide."
 )
 
+# Why there are conflicts at all, and what to do about most of them.
+WAIT_FIRST = (
+    "Conflicts like this often occur when some packages have been updated before "
+    "others that depend on them. It is usually best to wait a few days and check "
+    "again, since that may resolve the conflict."
+)
+
 # What the window says when a check failed and nothing more specific is known.
 # The reason, in zypper's or a helper's own words, goes in the banner's tooltip
 # rather than its text.
@@ -153,10 +160,9 @@ def question_text(z: ZypperResult) -> str:
         return (
             f"{_requires_removing(z, f'{count(len(going), "package")}: {names_text(going)}')} "
             f"{'It' if it == 'it' else 'They'} {_why_it_is_here(going)}\n\n"
-            f"To remove {it} and install all updates, press Update now. The "
-            "terminal explains what to type. Or wait and be reminded later: a "
-            "later update may not need anything removed. The list below shows "
-            "everything that would change."
+            f"{WAIT_FIRST}\n\n"
+            f"If you want to proceed now, press Update now. The terminal explains how "
+            f"to remove {it}. The list below shows everything that would change."
         )
     too = (
         f" {names_text(unused)} would be removed too. No other installed package "
@@ -167,10 +173,9 @@ def question_text(z: ZypperResult) -> str:
     return (
         f"{_requires_removing(z, names_text(wanted))} "
         f"{_why_it_matters(wanted)}{too}\n\n"
-        "It is usually better to wait, so choose when to be reminded: a later "
-        "update may not need anything removed. If you recently switched off a "
-        "software source, switch it back on instead.\n\n"
-        "If you do not want to wait, press Update now. The terminal explains how "
+        f"{WAIT_FIRST} If you recently switched off a software source, switch it "
+        "back on instead.\n\n"
+        "If you want to proceed now, press Update now. The terminal explains how "
         f"to keep {names_text(wanted)}. The list below shows everything that "
         "would change."
     )

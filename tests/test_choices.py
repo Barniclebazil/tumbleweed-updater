@@ -48,8 +48,12 @@ def test_unused_leftovers_go_and_the_command_is_named_on_the_card():
         "installed automatically as dependencies, and no other installed package needs "
         "them any more."
     )
-    assert "a week" in " ".join(keep.info)
-    assert "1 update is installed, and nothing has to be removed." in " ".join(keep.info)
+    assert "ends as soon as a check finds that the conflict is resolved" in " ".join(keep.info)
+    assert choice.advice.startswith("Conflicts like this often occur when")
+    assert "wait a few days and check again" in choice.advice
+    assert choice.advice.endswith("If you want to proceed now, choose one of the options below.")
+    # The banner shows the reason where there are no options below it.
+    assert "below" not in choice.why
 
 
 def test_something_in_use_is_kept_and_comes_first():
@@ -67,7 +71,7 @@ def test_something_in_use_is_kept_and_comes_first():
 def test_waiting_is_the_advice_when_nothing_can_be_kept():
     choice = before(_clash(wanted=["prog"], kept=None))
     assert [o.pick for o in choice.options] == [Pick.EVERYTHING]
-    assert not choice.options[0].suggested and choices.WAITING_IS_BETTER in choice.why
+    assert not choice.options[0].suggested and choice.advice.endswith("If you want to proceed now, select the option below.")
     # So the user has to pick it, rather than find it picked.
     assert choice.first is None
     # Leftovers can go all the same.
@@ -219,8 +223,8 @@ def test_a_clash_with_packman_says_that_it_usually_passes():
     assert keep.suggested and choice.first is Pick.KEEP
     assert "Packman, which is often a few days behind openSUSE" in choice.why
     assert "libvlc" not in choice.why  # the answers say it
+    assert "often resolves itself once Packman has caught up" in choice.advice
     assert "1 package changes vendor." in remove.text
-    assert "Once Packman has caught up" in " ".join(keep.info)
     info = " ".join(remove.info)
     assert "no longer want packages from Packman" in info
     assert "switched off a software source" not in info
@@ -253,15 +257,15 @@ def test_the_vendors_are_named_where_both_are_known():
 def test_with_packman_switched_off_it_says_how_to_decide():
     choice = before(_codecs(False))
     assert "is not switched on, so they get no updates" in choice.why
-    assert "a few days behind" not in choice.why
+    assert "a few days behind" not in choice.why and "wait" not in choice.advice
     keep, remove = choice.options
-    assert "caught up" not in " ".join(keep.info)
     assert "switch that software source on again instead" in " ".join(remove.info)
 
 
 def test_two_sources_of_codecs_are_one_too_many():
     choice = before(_codecs(True, suppliers={"Packman": True, "VideoLAN": True}))
     assert "Packman and VideoLAN" in choice.why and "use only one" in choice.why
+    assert choice.advice == "To proceed, choose one of the options below."
 
 
 def test_leftovers_from_packman_are_no_reason_to_wait():
@@ -280,7 +284,8 @@ def test_what_no_source_has_any_more_comes_back():
     assert "until you remove it" in choice.why and choice.first is Pick.KEEP
     # Then waiting is no advice either.
     alone = before(_clash(wanted=["prog"], unasked=True, kept=None))
-    assert choices.WAITING_IS_BETTER not in alone.why and alone.first is None
+    assert alone.advice == "To proceed, select the option below." and alone.first is None
+    assert choice.advice == "To proceed, choose one of the options below."
 
 
 def test_losing_the_desktop_is_said_in_so_many_words():
@@ -305,7 +310,7 @@ def test_what_the_computer_needs_cannot_be_removed(name, reason):
     # Then there may be nothing to do but wait.
     choice = before(_clash(going=("prog", name), kept=None))
     assert choice.options == () and choice.first is None
-    assert choices.WAITING_IS_BETTER in choice.why
+    assert choice.advice.endswith("Choose when to be reminded.")
 
 
 # zypper 1.14.101 in German, 26/12/2026.

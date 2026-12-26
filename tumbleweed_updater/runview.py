@@ -436,7 +436,7 @@ class ChoicePane(QWidget):
             # could close it.
             self.stop_explaining()
             self.choice = choice
-            self._why.setText(choice.why)
+            self._why.setText("\n\n".join(filter(None, (choice.why, choice.advice))))
             for card in self.cards:
                 card.hide()
                 card.deleteLater()

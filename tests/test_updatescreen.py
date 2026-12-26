@@ -326,6 +326,19 @@ def test_keep_is_not_asked_about_again_for_a_week(desk):
     assert w._screen.mode is Mode.CHOICE and desk.store.keeping() is None
 
 
+def test_a_hold_ends_as_soon_as_the_conflict_is_resolved(desk):
+    desk.store.set_keeping(["prog"], date.today() + timedelta(days=6))
+    w = desk.open()
+    assert w._status.zypper.keeping == ["prog"]
+    newer = Package("prog", Action.UPGRADE, "2-1", "1-1", "x86_64")
+    desk.check_found(ZypperResult(packages=[LIB, TOOL, newer]))
+    # The package that was held is among the updates, and nothing holds it back.
+    assert desk.store.keeping() is None and desk.headline == wording.updates_available(3)
+    w._btn_update.click()
+    assert _wait(lambda: desk.commands())
+    assert "--keep" not in desk.commands()[0]
+
+
 def test_other_updates_are_still_offered_while_keeping(desk):
     desk.store.set_keeping(["prog"], date.today() + timedelta(days=3))
     w = desk.open(dup_non_interactive=True)

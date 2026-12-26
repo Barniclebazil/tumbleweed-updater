@@ -49,6 +49,19 @@ in this note:
 The code still says `clash`, `keep`, `supplier_changes` and `--keep`, since these names are
 in the status file and in the helper's options.
 
+### 1.2 Waiting first
+
+The user decided on 26 December 2026 that the screen gives the reason for a conflict, says
+that it is usually best to wait a few days, and then says to choose an option to proceed now
+(`choices._advice()`). "Suggested" marks the better option for somebody who does not wait.
+
+| Situation | What the text says |
+|---|---|
+| Most conflicts | Some packages have been updated before others that depend on them. Wait a few days and check again |
+| Packman or VideoLAN is behind | The same, until that vendor has caught up |
+| No software source has the package any more, or the vendor's source is switched off, or both vendors' sources are switched on | Nothing about waiting, since time does not resolve it |
+| There is no option to offer | Wait, and choose when to be reminded |
+
 ## 2 Choices found by the check
 
 The check finds these before anything starts, so the window can show both outcomes in
@@ -179,7 +192,9 @@ The same conflict is not raised again for seven days (`choices.PAUSE_DAYS`,
 are still shown, counted and installed, always with `--keep`. Without the pause, the
 question would come back with every check, since holding a package does not settle the
 conflict. The pause starts when the update has finished, ends early if the conflict goes away or
-becomes another one, and "Choose again" in the banner ends it at any time. When the seven
+becomes another one, and "Choose again" in the banner ends it at any time. The checks
+themselves are made without the pins, so the first check after the conflict is resolved
+offers every update, those of the held packages included. When the seven
 days end while the window is open, the next render shows the choice again.
 
 ### 2.6 Packman, VideoLAN and codecs
@@ -194,7 +209,7 @@ those threads is to keep what is installed and wait. The app calls that "hold".
    contains the word. The conflict is about that vendor if a package at stake, or an
    installed package named in zypper's description of the problems, belongs to it.
 2. `ZypperResult.suppliers` also records whether a source of that vendor is switched on.
-   If so, the text says that such a conflict usually goes away. If not, it says to switch the
+   If so, the text says that such a conflict often resolves itself. If not, it says to switch the
    source on again, or to install all updates if the packages are no longer wanted.
 3. If both sources are switched on, the text recommends using only one of them.
    `ZypperResult.vendor_change` has the vendor before and after, for "from Packman to

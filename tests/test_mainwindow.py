@@ -2120,7 +2120,7 @@ def test_a_question_about_something_in_use_leaves_the_update_to_the_window(windo
         settled=[Package("steam", Action.REMOVE, "", "1.0", "x86_64")],
         still_wanted=["steam"],
     )
-    assert "better to wait" in text
+    assert "best to wait" in text
     assert window._banner.button.isHidden()
     assert _the_remind_buttons_are_showing(window)
     assert window._btn_update.isEnabled()

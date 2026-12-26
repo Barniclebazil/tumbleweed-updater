@@ -49,14 +49,14 @@ def test_leftovers_are_named_and_the_update_is_offered():
 def test_one_leftover_reads_as_one():
     text = wording.question_text(_question("ghc-pandoc"))
     assert "requires removing 1 package: ghc-pandoc. It was" in text
-    assert "as a dependency" in text and "needs it any more." in text and "them" not in text
+    assert "as a dependency" in text and "needs it any more." in text and "to remove it." in text
 
 
 def test_something_in_use_is_a_reason_to_wait():
     banner = decide(Facts(zypper=IN_USE))
     assert "requires removing steam. You installed it yourself, or another" in banner.text
     assert "ghc-pandoc would be removed too. No other installed package needs it." in banner.text
-    assert "better to wait" in banner.text
+    assert "best to wait" in banner.text
     # Waiting does not help if the user took the source away.
     assert "switched off a software source, switch it back on" in banner.text
     # Waiting is what the banner offers. The window's own button stays live.
