@@ -1,4 +1,5 @@
 import os
+import weakref
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -410,6 +411,23 @@ def test_stop_during_a_best_effort_step_is_still_a_stop(app):
     assert _wait(lambda: results != [])
     assert results[0][0] is False
     assert "SHOULD_NOT_RUN" not in term.buffer_text()
+
+
+@pytest.mark.parametrize("ends", [True, False])
+def test_a_runner_is_not_kept_alive_by_its_own_session(app, ends):
+    """A session waiting to be deleted once held the last reference to its
+    runner. Deleting it then freed the runner, which deleted the session again,
+    and the suite crashed in whichever test came next (CI, 23 and 26/12/2026)."""
+    runner = UpdateRunner(TerminalWidget())
+    loop = QEventLoop()  # left at once, with the session still waiting
+    runner.finished.connect(loop.quit)
+    runner.start([Step("x", ["/bin/sh", "-c", "exit 1" if ends else "sleep 5"])])
+    if ends:
+        loop.exec()
+    gone = weakref.ref(runner)
+    del runner
+    assert gone() is None
+    _wait(lambda: False, timeout=50)  # whatever was still waiting to be deleted
 
 
 def test_the_firmware_step_cannot_be_stopped(app):

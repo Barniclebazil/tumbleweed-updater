@@ -13,13 +13,15 @@ from PySide6.QtCore import QCoreApplication, QEvent  # noqa: E402
 def _collect_garbage_only_between_files():
     """Keep Python's cycle collector out of Qt's event loop.
 
-    A test's own UpdateRunner or PrivilegedRunner has no Qt parent, and it and
-    its handlers refer to each other, so only the cycle collector frees it. If
-    that happens while a child of it is waiting in Qt's deferred-delete queue,
-    the child is deleted twice, and the suite crashes at random in whichever
-    test runs the event loop next (CI, 05/10, 03/12 and 23/12/2026). The app
-    keeps its runners for its whole life, so only the tests meet this. Here the
-    queue is emptied first, then the garbage is collected."""
+    An object that has no Qt parent and is part of a reference cycle is freed by
+    the collector, whenever that happens to run. If a child of it is waiting in
+    Qt's deferred-delete queue, the child can be deleted twice, and the suite
+    crashes at random in whichever test runs the event loop next (CI, 05/10 and
+    03/12/2026). Here the queue is emptied first, then the garbage is collected.
+
+    This did not cover a child whose signal holds the last reference to its
+    parent (CI, 23/12 and 26/12/2026): see
+    test_a_runner_is_not_kept_alive_by_its_own_session."""
     gc.disable()
     yield
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)

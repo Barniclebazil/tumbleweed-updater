@@ -591,7 +591,10 @@ class UpdateRunner(QObject):
         self._terminal.append_notice(f"\x1b[1;33m*** {step.label} ***\x1b[0m")
 
         session = PtySession(self)
-        session.finished.connect(lambda code, s=step: self._step_done(s, code))
+        # Not a lambda: the session would then keep this runner alive, and one
+        # that nothing else holds is freed while the session is being deleted,
+        # which deletes the session a second time.
+        session.finished.connect(self._step_done)
         self._session = session
         self._terminal.attach(session)  # wires session.output -> terminal.feed
         self._step = step
@@ -657,7 +660,8 @@ class UpdateRunner(QObject):
         self._creep.stop()
         self._finishing_since = None
 
-    def _step_done(self, step: Step, code: int) -> None:
+    def _step_done(self, code: int) -> None:
+        step = self._step
         self._stop_creeping()
         self._quiet.stop()
         self._question_gone()

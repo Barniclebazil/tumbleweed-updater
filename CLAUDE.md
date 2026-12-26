@@ -247,3 +247,6 @@ the source tarball. See `promo/README.md`.
 4. `tests/conftest.py` keeps Python's cycle collector off while tests run and
    collects between files. Do not call `gc.collect()` in a test that runs an event
    loop: freeing a runner there deletes its children twice and crashes the suite.
+   A lambda that uses `self`, connected to a signal of a child that is deleted with
+   `deleteLater()`, does the same without the collector. Connect a method instead, or
+   give the object an owner as the app does (`PrivilegedRunner`).
