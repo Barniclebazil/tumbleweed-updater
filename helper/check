@@ -5,8 +5,9 @@ Runs as root (via pkexec / the systemd timer):
 
 1. refresh zypper repositories,
 2. compute a dry-run distribution upgrade,
-3. if that stopped at a question, a second dry run to see what the question
-   comes to (:func:`tumbleweed_updater.sources.explain_question`),
+3. if that stopped at a question, or would remove something in use without
+   asking one, more dry runs to see what each answer comes to
+   (:func:`tumbleweed_updater.clash.explain`),
 4. note whether snapshot support is present,
 5. write the result to the status file the GUI watches.
 
@@ -48,6 +49,7 @@ if os.path.isdir(os.path.join(_REPO, "tumbleweed_updater")):
     sys.path.insert(0, _REPO)
 
 from tumbleweed_updater import (  # noqa: E402
+    clash,
     mirrorspeed,
     packagekit,
     repos,
@@ -250,11 +252,12 @@ def main() -> int:
     if refresh_error and not still_locked:
         zypper.failed_repos = _failed_sources(refresh_output)
 
-    # Only when every source answered. With one missing, what zypper would
-    # remove is whatever came from it, and the window has its own advice for
-    # that (wording.stuck_sources_text).
-    if zypper.needs_decision and not refresh_error:
-        sources.explain_question(zypper, solver_args)
+    # Not a question while a source is missing: what zypper would remove then is
+    # whatever came from it, and the window has its own advice for that
+    # (wording.stuck_sources_text). A removal zypper would not ask about counts
+    # even then, since the update would go ahead with it.
+    if zypper.error is None and not (zypper.needs_decision and refresh_error):
+        clash.explain(zypper, solver_args)
 
     # check_zypper() only sees its own exit code, so a lock that showed up in
     # the refresh alone would otherwise be lost. The GUI reads this to decide

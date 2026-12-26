@@ -12,6 +12,9 @@ import re
 # used deliberately: the data is disposable and should not survive a reboot.
 STATUS_DIR = "/run/tumbleweed-updater"
 STATUS_FILE = os.path.join(STATUS_DIR, "status.json")
+# What an update started from the window is about to do, written by
+# helper/run-update once it has worked that out.
+PLAN_FILE = os.path.join(STATUS_DIR, "plan.json")
 
 # Helpers installed by the package. Invoked through pkexec; the paths are
 # referenced verbatim by the polkit policy, so do not change one without the

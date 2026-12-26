@@ -91,7 +91,7 @@ def is_stuck(z: ZypperResult) -> bool:
     """
     return (bool(z.error) or z.needs_decision) and bool(
         z.failed_repos
-    ) and not (z.count or z.locked)
+    ) and not (z.count or z.locked or z.settled)
 
 
 def question_put_off(z: ZypperResult, deferral) -> bool:

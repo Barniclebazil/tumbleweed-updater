@@ -472,13 +472,10 @@ def test_a_second_check_uses_the_first_one_s_speed_test(monkeypatch, main_env):
 def test_a_question_is_explained_only_when_every_source_answered(monkeypatch, main_env):
     """With a source missing, zypper would remove whatever came from it."""
     explained = []
+    found = sources.ZypperResult(needs_decision=True)
+    monkeypatch.setattr(helper_check.sources, "check_zypper", lambda _options: found)
     monkeypatch.setattr(
-        helper_check.sources,
-        "check_zypper",
-        lambda _options: sources.ZypperResult(needs_decision=True),
-    )
-    monkeypatch.setattr(
-        helper_check.sources, "explain_question", lambda z, args: explained.append(args)
+        helper_check.clash, "explain", lambda z, args: explained.append(args)
     )
     monkeypatch.setattr(helper_check, "_refresh", lambda env=None: (None, False, "fine"))
     assert helper_check.main() == 0
@@ -490,3 +487,10 @@ def test_a_question_is_explained_only_when_every_source_answered(monkeypatch, ma
     )
     assert helper_check.main() == 0
     assert len(explained) == 1
+
+    # An update that would go ahead by itself is looked at all the same.
+    found = sources.ZypperResult(
+        packages=[sources.Package("bash", sources.Action.UPGRADE, "2", "1")]
+    )
+    assert helper_check.main() == 0
+    assert len(explained) == 2

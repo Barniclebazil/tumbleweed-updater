@@ -19,13 +19,13 @@ as the user, from the GUI.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from enum import Enum
 
-from . import leftovers
 
 
 def _int(value: str | None) -> int:
@@ -104,10 +104,28 @@ class ZypperResult:
     needs_decision: bool = False
     # With needs_decision, what the update would change if zypper settled the
     # question by itself, and which of the removals among it are still wanted.
-    # See explain_question(). Not part of count: it is not what will happen
+    # See clash.explain(). Not part of count: it is not what will happen
     # until the user has answered. Empty when it could not be worked out.
     settled: list[Package] = field(default_factory=list)
+    settled_download: int = 0
     still_wanted: list[str] = field(default_factory=list)
+    # zypper would not ask: it removes a package that no software source has
+    # as soon as an update breaks what that package needs (measured, 1.14.101).
+    # The check asks instead, if the package is still wanted.
+    unasked: bool = False
+    # The other answer: what the update installs if those packages stay. See
+    # clash.keep(). None when it could not be worked out.
+    kept: list[Package] | None = None
+    kept_download: int = 0
+    # Packages that would come from another supplier (vendor) than now.
+    supplier_changes: list[str] = field(default_factory=list)
+    # Removed only because something going in takes their place.
+    replaced: list[str] = field(default_factory=list)
+    # The commands in the packages that would go, by package.
+    commands: dict[str, list[str]] = field(default_factory=dict)
+    # The user has chosen to keep these, and has not been asked again since.
+    # Set by the window (choices.apply_pause), never by the check.
+    keeping: list[str] = field(default_factory=list)
 
     @property
     def count(self) -> int:
@@ -116,10 +134,32 @@ class ZypperResult:
     @property
     def would_remove(self) -> list[str]:
         """The packages that would go if zypper settled the question itself."""
-        # Each name once: two versions of one package are two entries.
-        return list(
-            dict.fromkeys(p.name for p in self.settled if p.action is Action.REMOVE)
-        )
+        return [n for n in removals(self.settled) if n not in self.replaced]
+
+    @property
+    def at_stake(self) -> list[str]:
+        """The packages the question is about: they go, or change supplier."""
+        return list(dict.fromkeys([*self.would_remove, *self.supplier_changes]))
+
+    @property
+    def held(self) -> list[Package]:
+        """What stays at its version if the packages at stake are kept."""
+        if self.kept is None:
+            return []
+        going_in = {p.name for p in self.kept}
+        return [
+            p
+            for p in self.settled
+            if p.old_version
+            and p.action is not Action.REMOVE
+            and p.name not in going_in
+            and p.name not in self.at_stake
+        ]
+
+
+def removals(packages: list[Package]) -> list[str]:
+    """The names to be removed, each once: two versions are two entries."""
+    return list(dict.fromkeys(p.name for p in packages if p.action is Action.REMOVE))
 
 
 def human_bytes(n: int) -> str:
@@ -219,7 +259,7 @@ class UpdateStatus:
 # --------------------------------------------------------------------------- #
 
 # What the window says when ZypperResult.needs_decision is set and
-# explain_question() found nothing out; wording.question_text() has the rest.
+# clash.explain() found nothing out; wording.question_text() has the rest.
 # Read by someone who has never heard of a repository, like everything else
 # that reaches the window. It names no cause: two packages that clash and programs
 # left behind by a source that went away look the same from here (a question
@@ -297,6 +337,13 @@ def parse_zypper_dup_xml(xml_text: str) -> ZypperResult:
     result.need_restart = summary.get("need-restart") == "true"
 
     for group in summary:
+        if group.tag == "to-change-vendor":
+            # Listed a second time here, on top of being an upgrade.
+            result.supplier_changes = [
+                sol.get("name", "?")
+                for sol in group.findall("solvable")
+                if sol.get("type", sol.get("kind", "package")) == "package"
+            ]
         action = _SUMMARY_TAGS.get(group.tag)
         if action is None:
             continue
@@ -333,11 +380,15 @@ def parse_zypper_dup_xml(xml_text: str) -> ZypperResult:
 ZYPPER_EXIT_ZYPP_LOCKED = 7
 
 
-def check_zypper(solver_args: list[str] | None = None, timeout: int = 120) -> ZypperResult:
-    """Run a dry-run dup against already-refreshed metadata.
+def dry_run(
+    solver_args: list[str] | None = None,
+    timeout: int = 120,
+    env: dict[str, str] | None = None,
+) -> tuple[ZypperResult, str]:
+    """A dry-run dup against already-refreshed metadata, and its XML.
 
-    *solver_args* come from dupargs.SOLVER_FLAGS, plus _SETTLE from
-    explain_question(), and nowhere else."""
+    *solver_args* come from dupargs.SOLVER_FLAGS, plus SETTLE, and nowhere
+    else. *env* is added to ours."""
     try:
         proc = subprocess.run(
             [
@@ -353,11 +404,12 @@ def check_zypper(solver_args: list[str] | None = None, timeout: int = 120) -> Zy
             capture_output=True,
             text=True,
             timeout=timeout,
+            env={**os.environ, **env} if env else None,
         )
     except FileNotFoundError:
-        return ZypperResult(error="zypper is not installed")
+        return ZypperResult(error="zypper is not installed"), ""
     except subprocess.TimeoutExpired:
-        return ZypperResult(error="zypper timed out")
+        return ZypperResult(error="zypper timed out"), ""
 
     res = parse_zypper_dup_xml(proc.stdout)
     res.locked = proc.returncode == ZYPPER_EXIT_ZYPP_LOCKED
@@ -374,26 +426,19 @@ def check_zypper(solver_args: list[str] | None = None, timeout: int = 120) -> Zy
     ):
         stderr = proc.stderr.strip().splitlines()
         res.error = stderr[-1] if stderr else f"zypper exited {proc.returncode}"
-    return res
+    return res, proc.stdout
 
 
-# Lets zypper answer its own questions. For a dry run only, and kept out of
-# dupargs so that no real update can have it: with a source switched off it
-# answered "remove Steam" (measured, zypper 1.14.103).
-_SETTLE = "--force-resolution"
+def check_zypper(solver_args: list[str] | None = None, timeout: int = 120) -> ZypperResult:
+    """What an update would do now. See dry_run()."""
+    return dry_run(solver_args, timeout)[0]
 
 
-def explain_question(result: ZypperResult, solver_args: list[str] | None = None) -> None:
-    """Fill in what the question in *result* comes to, with a second dry run.
-
-    The first one stops at the question and lists nothing, so without this the
-    window could only say that there is one. If the second one fails, *result*
-    is left alone and the window says just that. It took 0.8s."""
-    trial = check_zypper([*(solver_args or []), _SETTLE])
-    if trial.error or trial.needs_decision:
-        return
-    result.settled = trial.packages
-    result.still_wanted = leftovers.still_wanted(result.would_remove)
+# Lets zypper answer its own questions. Kept out of dupargs, so that no option
+# typed in Settings can have it: with a source switched off it answered "remove
+# Steam" (measured, zypper 1.14.103). A real update gets it only from
+# helper/run-update, for the exact packages the user chose to remove.
+SETTLE = "--force-resolution"
 
 
 # --------------------------------------------------------------------------- #

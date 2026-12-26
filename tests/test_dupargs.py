@@ -222,7 +222,7 @@ def test_a_missing_zypper_does_not_raise_out_of_the_refresh():
 
 def test_the_helpers_own_option_is_stripped_before_the_allow_list():
     mine, rest = helper_run_update._split_own_options(["--cleanup", "-y"])
-    assert mine == {"--cleanup"}
+    assert mine.cleanup and mine.skip_slow
     assert rest == ["-y"]
 
 
@@ -240,7 +240,7 @@ def test_an_option_of_ours_after_a_dup_option_is_left_for_the_allow_list():
     """They are stripped only while they lead, so a later one is not silently
     honoured. dupargs then refuses it, which is the safe answer."""
     mine, rest = helper_run_update._split_own_options(["-y", "--cleanup"])
-    assert mine == set()
+    assert not mine.cleanup
     assert rest == ["-y", "--cleanup"]
 
 

@@ -166,3 +166,36 @@ def test_what_a_question_comes_to_survives_the_round_trip(tmp_path):
     # A file from before this existed.
     old = statusfile.from_dict({"zypper": {"needs_decision": True}}).zypper
     assert old.settled == [] and old.still_wanted == []
+
+
+def test_both_answers_survive_the_round_trip(tmp_path):
+    path = str(tmp_path / "status.json")
+    z = ZypperResult(
+        needs_decision=True,
+        unasked=True,
+        settled=[Package("steam", Action.REMOVE, "", "1.0", "x86_64")],
+        settled_download=5,
+        kept=[],
+        kept_download=3,
+        supplier_changes=["codec"],
+        replaced=["old"],
+        commands={"steam": ["steam"]},
+    )
+    statusfile.write(UpdateStatus(zypper=z), path)
+    assert statusfile.read(path).zypper == z
+    # Nothing to install is an answer; not worked out is none.
+    z.kept = None
+    statusfile.write(UpdateStatus(zypper=z), path)
+    assert statusfile.read(path).zypper.kept is None
+
+
+def test_a_plan_is_only_for_the_update_it_was_made_for(tmp_path):
+    path = str(tmp_path / "run" / "plan.json")
+    z = ZypperResult(packages=[Package("bash", Action.UPGRADE, "2", "1", "x86_64")])
+    statusfile.write_plan(statusfile.Plan(statusfile.GO, z, "7"), path)
+    assert statusfile.read_plan("7", path) == statusfile.Plan("go", z, "7")
+    assert statusfile.read_plan("8", path) is None
+    (tmp_path / "run" / "plan.json").write_text("[]")
+    assert statusfile.read_plan("7", path) is None
+    # No room or no right to write it: the update goes on without.
+    statusfile.write_plan(statusfile.Plan(statusfile.GO, z, "9"), "/proc/no/plan.json")

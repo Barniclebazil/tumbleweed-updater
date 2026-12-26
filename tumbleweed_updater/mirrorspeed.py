@@ -403,12 +403,9 @@ def _conf_files(etc_dir: str, usr_dir: str) -> list[str]:
     return files
 
 
-def zypp_config(
-    minimum: int, etc_dir: str = ETC_DIR, usr_dir: str = USR_DIR
-) -> str | None:
-    """The whole of libzypp's config with the minimum added, or None.
+def whole_config(etc_dir: str = ETC_DIR, usr_dir: str = USR_DIR) -> str:
+    """All of libzypp's config in one text, for a ZYPP_CONF to add to.
 
-    None when an administrator has already chosen a minimum: theirs stands.
     Each file brings its own section headers, so laying them end to end and
     letting the last value win is what libzypp's merge does. A drop-in that
     is a link to /dev/null reads as empty, which is how it masks a file.
@@ -420,7 +417,17 @@ def zypp_config(
                 parts.append(f"# --- {path}\n{f.read()}\n")
         except OSError:
             continue
-    text = "".join(parts)
+    return "".join(parts)
+
+
+def zypp_config(
+    minimum: int, etc_dir: str = ETC_DIR, usr_dir: str = USR_DIR
+) -> str | None:
+    """The whole of libzypp's config with the minimum added, or None.
+
+    None when an administrator has already chosen a minimum: theirs stands.
+    """
+    text = whole_config(etc_dir, usr_dir)
     if _ADMIN_MINIMUM.search(text):
         return None
     return (
