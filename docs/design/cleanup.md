@@ -137,7 +137,7 @@ to be one from "You may be using these".
 ## 7 Measurements
 
 Measured on 26 December 2026 with zypper 1.14.103 and libzypp 17.38.19. Removals were
-done on a copy of the package database only.
+done on a copy of the package database, except for item 9.
 
 1. zypper listed 36 unneeded packages. With what only they use there were 250, with
    an installed size of 1 015MB: 95 plain leftovers (174MB) and 155 doubtful packages
@@ -172,3 +172,6 @@ done on a copy of the package database only.
 8. Reading the descriptions of all 251 listed packages took 0.04 seconds. One of them
    is not valid UTF-8. rpm does not read `\x1e` in a query as an escape, but passes
    the character itself through.
+9. The user removed `libjasper7` on the real system, through the window and the password
+   prompt. rpm no longer had it, the list of removals had the entry with its result, and
+   the check for updates that follows ran by itself.
