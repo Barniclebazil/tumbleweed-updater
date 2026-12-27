@@ -3,7 +3,7 @@
 #
 
 Name:           tumbleweed-updater
-Version:        0.18.0
+Version:        0.18.1
 Release:        0
 Summary:        Tray-based update manager for openSUSE Tumbleweed on KDE
 License:        GPL-3.0-or-later
@@ -72,6 +72,9 @@ DESTDIR=%{buildroot} PREFIX=%{_prefix} SITELIB=%{python3_sitelib} \
 %{_datadir}/applications/org.opensuse.TumbleweedUpdater.desktop
 
 %changelog
+* Sun Dec 27 2026 Barrie O'Neill Williams <barrie.oneill.williams@gmail.com> - 0.18.1
+- The list of packages no longer scrolls by itself during an update, and the terminal no longer opens or closes by itself. If a question can only be answered in the terminal, the window shows it and asks you to press Show terminal. After an update in the terminal, Done replaces the Clear log button.
+
 * Sat Dec 26 2026 Barrie O'Neill Williams <barrie.oneill.williams@gmail.com> - 0.18.0
 - Updates are now shown as a list of steps beside the list of packages, and questions during an update have a button for each answer. The terminal can still be opened at any time. When packages conflict, the window shows what each option does before anything starts: remove the packages in conflict and install all updates, or hold them for up to a week and install the other updates. The new Clean up window lists packages that no other software needs any more and removes the ones you tick.
 
