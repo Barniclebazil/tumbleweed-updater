@@ -268,8 +268,8 @@ class SettingsDialog(QDialog):
         self._reset_after.setToolTip(
             "Chooses when the window goes back to the list of updates and "
             "clears the terminal after an update.\n\n"
-            "After a failed update, that waits until you press Done or Clear "
-            "log, or until the next update.\n\n"
+            "After a failed update, that waits until you press Done, or until "
+            "the next update.\n\n"
             "Clearing removes it from the window only. The last 20 logs are "
             "saved as files, under Saved logs in the menu."
         )

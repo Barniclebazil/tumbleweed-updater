@@ -34,7 +34,8 @@ QCheckBoxes they replaced.
 
 An empty list is replaced by the mark and one line (`_list_stack`,
 `_empty_list_text()`). `_arrange()` decides which of the list, the update screen and the
-terminal are shown, and which buttons. It hides before it shows, because the window grows
+terminal is shown, and which buttons. Only one of the three is shown at a time, at the full
+height (section 3.5). It hides before it shows, because the window grows
 at once to hold whatever is visible together and does not shrink back. There is no menu bar or status bar: a hamburger
 `QToolButton` (`_menu_btn`, Alt+M opens it) holds the menu, and `_statusbar()`
 writes to `_note`, a label beside the buttons, cleared after 8 s. The label is cut short
@@ -90,10 +91,17 @@ In an update for the screen, "Show terminal" shows the same update in the termin
 nothing else changes. With packages being kept, the update is always for the screen,
 because only `run-update --keep` holds them back.
 
-An update for the terminal ends with its log under the list, also if the user had hidden
-the terminal meanwhile. The user answered zypper there, so the window cannot tell what was
-installed. The log stays until Clear log. The choice waits for that, since there is no room for both. Until then the
-banner gives the reason for it, and Update now opens it (`Facts.why_choose`).
+An update for the terminal ends with its log, because the user answered zypper there and
+the window cannot tell what was installed. The log stays where it is until Done
+(`MainWindow._log_kept`). If the user has hidden the terminal, the list is shown, and "Show
+terminal" brings the log back. The buttons are the same in both cases: Show or Hide
+terminal, Update now and Done. Update now is there because the banner can ask the user to
+press it, for example after Stop. The headline is "The update has ended" until the check
+that follows is back, since the count from before is out of date.
+
+The choice waits until Done. Until then the banner gives the reason for it, and its Update
+now opens it (`Facts.why_choose`). A later check that finds updates ends the log of an
+update that worked, as it ends the finished screen. The log of one that failed stays.
 
 ### 3.3 After an update
 
@@ -115,6 +123,46 @@ light or dark theme and the user's accent colour. The spinner runs at 60ms a fra
 while the screen is visible and something turns. Every fourth frame asks the runner for
 its state (`RunView.tick`), and parts that have not changed are left alone, so that a
 selection or a scroll position survives.
+
+The list does not scroll by itself. Up to 0.18.0 it moved to the package being worked on,
+and the user reported on 27 December 2026 that it jumped during an update. The saved log of
+that update (26 December 2026, 80 downloads and 82 installs and removals) gave the cause:
+
+1. The list is in the order of its groups, and by name within each. zypper downloads and
+   installs in two other orders. No package had the same place in both.
+2. The next package downloaded was the next in the list 3 times out of 79. The next one
+   installed was the next in the list 8 times out of 81.
+3. Replayed through the window, the list scrolled by 438 rows during the download and by
+   835 rows during the installation. The longest single jump was 66 rows. With the list
+   still, the same replay scrolls by 0 rows.
+
+zypper gives the order of the installation only when the download is complete, so the list
+cannot be sorted by it beforehand. The line above the list names the package being
+installed and counts them. It stays on one line, because a name that wrapped onto a second
+one moved the list down and up again. The two columns on the right have a fixed width
+(`RunList._fit_columns()`), with room for every word in `runscreen.STATE_WORDS`. The last
+one is hidden on the choice screen only, and empty at the Confirm step. A list
+rebuilt with the same packages, as at the end of an update, keeps its scroll position.
+
+### 3.5 Changes of view
+
+The user asked on 27 December 2026 for a window without sudden changes between the
+terminal and the steps. The terminal therefore comes and goes only when the user presses
+something: Show terminal, Hide terminal, "Choose in the terminal…", Update now, Check now
+or Done, or closes the window. There are two exceptions. A later check that finds updates
+puts away an update that worked, and "As soon as the update finishes" in Settings does what
+it says.
+
+1. A question that only the terminal can take does not open it. The screen shows the
+   question and says what to press, and Show terminal has the keyboard focus
+   (`UpdateScreen.needsTerminal`). The terminal then stays until the user hides it.
+2. The headline is the same over the steps and over the terminal. A timer keeps its
+   "Started … min ago" up to date in both (`UpdateScreen._clock`).
+3. The progress row (`_run_box`) is above the terminal. Under the buttons, where it was, it
+   moved them up by its own height each time the terminal was shown.
+4. `MainWindow._in_one_go()` holds back painting while an update starts or ends. A
+   QProgressBar repaints the window as soon as its value is set, and that showed one frame
+   of the window with neither the list nor the steps in it.
 
 ## 4 Banner
 

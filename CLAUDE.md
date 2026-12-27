@@ -163,6 +163,9 @@ Each of these can be broken without a test or an error showing it at once.
 4. An update is shown as "Steps and list", a conflict is answered there, each answer has
    an (i), and the terminal can be shown at any time. After "Hold", the same conflict is
    not raised for a week, but other updates are.
+5. The window shows the list, the steps or the terminal, one at a time. The terminal comes
+   and goes only when the user presses something, not for a question or at the end of an
+   update. The list of packages never scrolls by itself (window.md, sections 3.4 and 3.5).
 
 ## Privilege model
 

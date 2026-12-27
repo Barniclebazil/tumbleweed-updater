@@ -215,15 +215,18 @@ def test_a_run_still_in_flight_is_never_reset(window, monkeypatch):
     assert _pump_until(lambda: not window._runner.is_running)
 
 
-def test_hide_log_button_follows_the_panel(window):
-    assert not window._btn_hide_log.isVisibleTo(window), "nothing to hide at launch"
+def test_done_puts_the_log_away(window):
+    assert not window._btn_done.isVisibleTo(window), "nothing to put away at launch"
 
     _leave_a_finished_update_on_screen(window)
-    assert window._btn_hide_log.isVisibleTo(window)
+    assert window._btn_done.isVisibleTo(window)
+    # The list and the terminal take turns, also once the update has ended.
+    assert window._splitter.widget(0).isHidden()
 
-    window._btn_hide_log.click()
+    window._btn_done.click()
     assert not _log_is_showing(window)
-    assert not window._btn_hide_log.isVisibleTo(window)
+    assert not window._btn_done.isVisibleTo(window)
+    assert not window._splitter.widget(0).isHidden()
     assert window._terminal.buffer_text().strip() == ""
 
 
@@ -1068,7 +1071,7 @@ def test_clearing_the_log_takes_the_run_failure_with_it(window, monkeypatch):
     _leave_a_finished_update_on_screen(window)
     window._on_run_finished(False, "“Upgrading the system” failed (exit 3).")
 
-    window._btn_hide_log.click()
+    window._btn_done.click()
 
     assert not _banner_showing(window)
 
@@ -1355,7 +1358,7 @@ def test_the_snapshot_plugin_advice_works_as_typed(window):
 
 
 # --------------------------------------------------------------------------- #
-# The progress row under the buttons, shown while an update runs.
+# The progress row over the terminal, shown while an update runs in it.
 # --------------------------------------------------------------------------- #
 
 
@@ -1397,9 +1400,11 @@ def test_the_row_goes_when_the_run_ends_however_it_ends(window):
         assert window._run_text.text() == ""
 
 
-def test_the_row_sits_below_the_buttons(window):
+def test_the_row_sits_over_the_terminal(window):
+    """Under the buttons it pushed them up, so that Show terminal was no longer
+    under the mouse once it had been pressed."""
     outer = window.centralWidget().layout()
-    assert outer.itemAt(outer.count() - 1).widget() is window._run_box
+    assert outer.indexOf(window._run_box) == outer.indexOf(window._splitter) - 1
 
 
 def _flatpak_only(win, monkeypatch, no_confirm):
@@ -1817,8 +1822,9 @@ def test_the_introduction_is_still_there_once_the_run_has_started(window, monkey
     UpdateRunner.start(), which is how that went unnoticed."""
     window._terminal.feed(b"FROM THE RUN BEFORE\r\n")
     _really_run(window, monkeypatch, "echo WORKING")
-    assert window._btn_hide_log.isHidden()  # nothing to clear until it ends
+    done_too_early = not window._btn_done.isHidden()
     assert _pump_until(lambda: not window._runner.is_running)
+    assert not done_too_early  # there is nothing to put away until it ends
     text = window._terminal.buffer_text()
     assert text.index("The following will run") < text.index("$ zypper dup")
     assert text.index("$ zypper dup") < text.index("WORKING")

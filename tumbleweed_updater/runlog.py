@@ -1,7 +1,7 @@
 """A copy on disk of what the terminal showed during each update, and a list
 of what each clean-up removed.
 
-Qt-free. The terminal's own transcript is in memory: Clear log empties it, and
+Qt-free. The terminal's own transcript is in memory: Done empties it, and
 it is gone when the app quits or the computer restarts, which is when someone
 wants to look back. Written as the output arrives, so a log also survives the
 app stopping half way through.

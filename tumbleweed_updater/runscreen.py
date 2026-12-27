@@ -270,6 +270,11 @@ _STATES = {
     State.DONE: ("Installed", "Removed"),
     State.SKIPPED: ("Left out", "Left out"),
 }
+# Every word that row_state() has, so the list can keep room for the longest.
+STATE_WORDS = (
+    *(word for pair in _STATES.values() for word in pair),
+    *("Held", "Not done", "Not finished", "Not updated", "See terminal", "Updating"),
+)
 
 
 def row_state(

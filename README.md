@@ -78,7 +78,8 @@ its packages are replaced by openSUSE's versions, which do not have the same cod
 
 An update is shown as a list of steps beside a list of packages, which are ticked off as
 they are installed. `zypper`'s questions appear in the window with a button for each
-answer.
+answer. If a question can only be answered in the terminal, the window shows it and asks
+you to press "Show terminal".
 
 "Show terminal" brings up `zypper`'s own output at any time (Figure 4). Tick "Show the
 terminal while updating" in Settings to run every update there and to answer `zypper`'s

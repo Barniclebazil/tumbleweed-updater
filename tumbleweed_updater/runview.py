@@ -36,11 +36,12 @@ from PySide6.QtWidgets import (
 
 from .choices import SUGGESTED, Card, Choice, Option, Pick
 from .follow import State
-from .runscreen import Group, Mark, Now, Row, Step
+from .runscreen import STATE_WORDS, Group, Mark, Now, Row, Step
 
 _MARK = 22  # pixels
 _RAIL_WIDTH = 176
 _MOST_WORDS_HEIGHT = 260
+_COLUMN_GAP = 6  # between the columns of the list
 _FRAME_MS = 60  # the spinning marks and the moving bar
 _FRAMES_PER_TICK = 4  # how often the text and the list are looked at again
 
@@ -601,8 +602,17 @@ class StoppedPane(QFrame):
 # --------------------------------------------------------------------------- #
 
 
+def _names(groups: list[Group]) -> list[list[str]]:
+    return [[row.name for row in group.rows] for group in groups]
+
+
 class RunList(QTreeWidget):
-    """The packages, which tick themselves off while the update runs."""
+    """The packages, which tick themselves off while the update runs.
+
+    It never scrolls by itself. The packages come down in one order and go in in
+    another, neither of them the list's, so following them made it jump from end
+    to end (docs/design/window.md, section 3.4). NowPane names the current one.
+    """
 
     def __init__(self) -> None:
         super().__init__()
@@ -618,21 +628,22 @@ class RunList(QTreeWidget):
         header = self.header()
         header.setStretchLastSection(False)
         header.setSectionResizeMode(0, QHeaderView.Stretch)
-        header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        # Sized in _fit_columns(). To their contents, they would move sideways
+        # each time a word in the last one changes.
+        header.setSectionResizeMode(1, QHeaderView.Fixed)
+        header.setSectionResizeMode(2, QHeaderView.Fixed)
         self.groups: list[Group] = []
         self._rows: list[tuple[Row, QTreeWidgetItem]] = []
         self._shown: list[tuple[State | None, str] | None] = []
         self._busy: list[QTreeWidgetItem] = []
         self._icons: dict[State, QIcon] = {}
-        # Left alone for a moment after the user has scrolled.
-        self._hands_off_until = 0.0
-        self.verticalScrollBar().sliderMoved.connect(self._user_scrolled)
 
     def show_groups(self, groups: list[Group], *, running: bool) -> None:
-        """*running* adds the marks and the last column."""
-        self.setColumnHidden(2, not running)
+        """*running* keeps the marks and the words of the last column."""
         if groups != self.groups:
+            # When an update ends, the headings change and the packages do not.
+            same = _names(groups) == _names(self.groups)
+            place = self.verticalScrollBar().value() if same else 0
             self.groups = groups
             self.clear()
             self._rows, self._busy = [], []
@@ -654,28 +665,27 @@ class RunList(QTreeWidget):
             self.expandAll()
             self._shown = [None] * len(self._rows)
             self._paint_groups()
-            self.scrollToTop()
+            self._fit_columns()
+            self.verticalScrollBar().setValue(place)
         if not running:
             # As before the update, whatever was shown of one since.
             self._shown = [None] * len(self._rows)
             self._busy = []
             blank = self._blank()
             for _row, item in self._rows:
+                item.setText(2, "")
                 item.setIcon(0, blank)
                 for column in range(3):
                     item.setData(column, Qt.ForegroundRole, None)
                     item.setData(column, Qt.BackgroundRole, None)
 
-    def show_states(self, state_of, *, follow: bool = False) -> None:
-        """*state_of* gives each Row its (State, word). *follow* keeps the one
-        being worked on in view."""
+    def show_states(self, state_of) -> None:
+        """*state_of* gives each Row its (State, word)."""
         c = _Colours.of(self.palette())
-        busy = None
         self._busy = []
         for i, (row, item) in enumerate(self._rows):
             state, word = state_of(row)
             if state is State.BUSY:
-                busy = item
                 self._busy.append(item)
             if (state, word) == self._shown[i]:
                 continue
@@ -690,29 +700,25 @@ class RunList(QTreeWidget):
                 if state is State.BUSY:
                     item.setForeground(column, c.text)
                 item.setData(column, Qt.BackgroundRole, back if state is State.BUSY else None)
-            if follow and (
-                state is State.BUSY or (state is State.DOWNLOADED and busy is None)
-            ):
-                self._follow(item)
 
     def spin(self) -> None:
         """Turn the mark of whatever is going in now."""
         for item in self._busy:
             item.setIcon(0, self._draw(State.BUSY, _Colours.of(self.palette())))
 
-    def _follow(self, item: QTreeWidgetItem) -> None:
-        if time.monotonic() > self._hands_off_until:
-            self.scrollToItem(item, QAbstractItemView.PositionAtCenter)
-
-    def _user_scrolled(self) -> None:
-        self._hands_off_until = time.monotonic() + 5
-
-    def wheelEvent(self, event) -> None:  # noqa: N802
-        self._user_scrolled()
-        super().wheelEvent(event)
+    def _fit_columns(self) -> None:
+        """Room for the longest version, and for any word an update may bring."""
+        metrics, style = self.fontMetrics(), self.style()
+        around = 2 * (style.pixelMetric(style.PixelMetric.PM_FocusFrameHMargin, None, self) + 1)
+        versions = [row.version for row, _item in self._rows]
+        for column, texts in ((1, versions), (2, STATE_WORDS)):
+            widest = max(map(metrics.horizontalAdvance, texts), default=0)
+            self.setColumnWidth(column, widest + around + _COLUMN_GAP)
 
     def changeEvent(self, event) -> None:  # noqa: N802
         super().changeEvent(event)
+        if event.type() in (QEvent.FontChange, QEvent.StyleChange):
+            self._fit_columns()
         if event.type() == QEvent.PaletteChange:
             self._icons.clear()
             self._shown = [None] * len(self._rows)
@@ -769,18 +775,24 @@ class NowPane(QWidget):
         self.bar = SlimBar()
         self.left, self.right = _text_label(), QLabel()
         self.right.setForegroundRole(QPalette.PlaceholderText)
-        row = QHBoxLayout()
-        row.addWidget(self.left, 1)
-        row.addWidget(self.right)
+        self._across = QHBoxLayout()
+        self._across.addWidget(self.left, 1)
+        self._across.addWidget(self.right)
         layout.addWidget(self.title)
         layout.addWidget(self.bar)
-        layout.addLayout(row)
+        layout.addLayout(self._across)
 
     def show_now(self, now: Now) -> None:
         self.title.setText(now.title)
         self.bar.show_share(now.share)
-        self.left.setText(now.left)
         self.right.setText(now.right)
+        left = now.left
+        if now.right:
+            # Package after package goes by here. A long name on a second line
+            # would push the list down and let it up again.
+            room = self.width() - self.right.sizeHint().width() - self._across.spacing()
+            left = self.left.fontMetrics().elidedText(left, Qt.ElideRight, room)
+        self.left.setText(left)
 
 
 class RunView(QWidget):
@@ -858,7 +870,7 @@ class RunView(QWidget):
     def show_running(self, steps: list[Step], now: Now, groups: list[Group], state_of) -> None:
         self.now.show_now(now)
         self._show(self.now, steps, groups, running=True)
-        self.list.show_states(state_of, follow=True)
+        self.list.show_states(state_of)
 
     def show_confirm(self, steps: list[Step], text: str, groups: list[Group]) -> None:
         self.note.setText(text)
@@ -870,11 +882,8 @@ class RunView(QWidget):
 
     def show_finished(self, steps: list[Step], notes: str, groups: list[Group], state_of) -> None:
         self.note.setText(notes)
-        first = self._top is self.now
         self._show(self.note if notes else None, steps, groups, running=True)
         self.list.show_states(state_of)
-        if first:
-            self.list.scrollToTop()
 
     def show_stopped(
         self, steps: list[Step], text: str, offer: bool, groups: list[Group], state_of
@@ -896,6 +905,9 @@ class RunView(QWidget):
             self.choice.stop_explaining()
         self.list.setVisible(groups is not None)
         if groups is not None:
+            # Not before an update starts. From then on the column stays, so that
+            # the versions beside it do too.
+            self.list.setColumnHidden(2, top is self.choice)
             self.list.show_groups(groups, running=running)
         self._run_frames()
 

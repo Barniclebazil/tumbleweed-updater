@@ -300,9 +300,10 @@ separate questions of the same shape:
 5. A failure counts as a failed package only if the words name the package that is being
    installed. A download between two packages can fail with the same shape.
 
-Anything not recognised opens the terminal, and the headline says that the update needs an
-answer. That is the rule for every question added to zypper later. The terminal closes
-again after the answer if the user had not opened it.
+Anything not recognised is answered in the terminal. The screen shows the question and asks
+the user to press Show terminal, and the headline says that the update needs an answer.
+That is the rule for every question added to zypper later. The terminal does not open or
+close by itself ([window.md](window.md), section 3.5).
 
 Answers are sent as `#1`, `#2` and so on, which zypper accepts in every language. Measured
 in English, German and French. Flatpak and fwupdmgr take `y` and `n` in every language.

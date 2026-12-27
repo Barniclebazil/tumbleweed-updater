@@ -49,6 +49,13 @@ UP_TO_DATE = "Your system is up to date"
 # The same while the user keeps packages that some of the updates clash with.
 REST_UP_TO_DATE = "Everything else is up to date"
 UPDATE_TO_CHOOSE = "Press Update now to see what you can do."
+# After an update that was answered in the terminal, until the check that
+# follows has found out what is left.
+UPDATE_ENDED = "The update has ended"
+CHECKING_WHAT_IS_LEFT = "Checking for remaining updates…"
+# Above the terminal, while an update runs in it and after that.
+ANSWER_BELOW = "If the update asks a question, type your answer in the terminal below."
+DONE_READING = "Press Done to go back to the updates."
 # Before the first check since the computer started: the list is kept in a
 # place that is emptied at every start, so there is nothing to go by yet.
 NOT_CHECKED_YET = "Not checked for updates yet"

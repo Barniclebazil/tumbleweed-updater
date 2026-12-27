@@ -420,7 +420,7 @@ class TerminalWidget(QAbstractScrollArea):
         act_all = menu.addAction("Copy all")
         act_paste = menu.addAction("Paste")
         menu.addSeparator()
-        # The same name as the window's button, which does the same thing.
+        # Does what the window's Done does once an update has ended.
         act_clear = menu.addAction("Clear log")
         act_clear.setEnabled(not self._session_running())
         chosen = menu.exec(event.globalPos())

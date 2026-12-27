@@ -233,3 +233,22 @@ def test_notes_point_at_the_terminal():
     assert runscreen.finished_notes(script_failed=False, notes=False) == ""
     both = runscreen.finished_notes(script_failed=True, notes=True)
     assert "reported an error" in both and "have a note for you" in both
+
+
+def test_the_list_has_room_for_every_word():
+    rows = [
+        runscreen.Row("a", "1", place=0),
+        runscreen.Row("a", "1", place=0, going=True),
+        runscreen.Row("a", "1", step="firmware"),
+        runscreen.Row("a", "1"),
+    ]
+    said = {
+        runscreen.row_state(row, [state], step, done, {"firmware": replies}, ended=ended)[1]
+        for row in rows
+        for state in State
+        for step in ("zypper", "firmware")
+        for done in (set(), {"zypper"}, {"zypper", "firmware"})
+        for replies in (set(), {"n"}, {"y", "n"})
+        for ended in (False, True)
+    }
+    assert said == set(runscreen.STATE_WORDS)

@@ -328,9 +328,9 @@ user's Flatpaks, removal of unused user runtimes, firmware) through a single
 `best_effort`.
 
 `_Screen.resize()` keeps the lines that pyte would drop. pyte removes surplus
-lines from the top even when the bottom of the screen is empty, and the window
-makes the terminal shorter after every run, when the package list comes back, so
-that lost the lines around a failure. Empty lines go from the bottom first, and
+lines from the top even when the bottom of the screen is empty. The terminal gets
+shorter when a banner appears above it or the window is made smaller, so that
+lost the lines around a failure. Empty lines go from the bottom first, and
 only what still does not fit moves into the scrollback.
 
 The terminal takes part in every update, shown or not: the screen's answers go through
@@ -338,7 +338,7 @@ it, and its log has the whole output. A terminal that has never been shown is 80
 24 lines.
 
 Each run is also saved to a file by `runlog.py` (`TerminalWidget.log`, a
-`runlog.RunLog`), written as the output arrives, so it survives Clear log, a
+`runlog.RunLog`), written as the output arrives, so it survives Done, a
 quit, a restart and the app stopping part way. The files are in
 `~/.local/state/tumbleweed-updater/logs` (or under `$XDG_STATE_HOME`), the last
 20 are kept (`runlog.KEEP`), and Menu, then "Saved logs", opens the folder. The
@@ -346,14 +346,14 @@ list of what clean-ups removed is in the same folder (see
 [cleanup.md](cleanup.md)). Only what a redrawn line said last is kept, and colours and cursor
 movements are dropped. A full disk loses the log, not the update.
 
-On screen, the log of a failed run stays until Clear log or the next run,
+On screen, the log of a failed run stays until Done or the next run,
 whatever the "Clear the update log" setting says: `MainWindow.closeEvent()` does
 not clear it while `_run_failure` is set.
 
 ## 9 Progress bar
 
 `progress.py` (Qt-free) reads zypper's package counters out of the update's
-terminal output for the progress row under the window's buttons
+terminal output for the progress row above the terminal
 (`MainWindow._run_box`, fed by `UpdateRunner.progressChanged`). Downloads put
 `(12/345),` at the right of the line (`src/callbacks/repo.h`, `fillsRhs`; it can
 wrap onto a line of its own), installs and removals start the line with `(

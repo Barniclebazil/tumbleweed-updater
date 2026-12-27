@@ -11,12 +11,12 @@ from datetime import date, timedelta
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QEventLoop, QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QEventLoop, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from tumbleweed_updater import dialogs, restart, runner as runner_module, wording
+from tumbleweed_updater import dialogs, restart, runner as runner_module, runscreen, wording
 from tumbleweed_updater.choices import Pick
 from tumbleweed_updater.mainwindow import MainWindow
 from tumbleweed_updater.runscreen import Mark, Mode
@@ -66,7 +66,12 @@ INSTALL = (
     "echo '(3/3) Installing: tool-2-1.noarch ...[done]'\n"
 )
 ALL = START + REMOVE + INSTALL
+ASKS_LATE = "sleep 0.3\n" + START
 HANGS = START + "echo '(1/3) Removing: prog-1-1.noarch ...[done]'; sleep 30\n"
+
+
+# While the log of an update that was answered in the terminal is kept.
+LOG_BUTTONS = {"_btn_terminal", "_btn_update", "_btn_done"}
 
 
 class _Privileged(QObject):
@@ -238,23 +243,24 @@ def test_choosing_in_the_terminal_leaves_the_question_to_zypper(desk):
     assert not w._screen.confirming and w._btn_install.isHidden()
     w._runner._session.write(b"n\n")
     desk.to_the_end()
-    # Back at the list with the log, and Update now leads to the choice.
+    # The log stays where it is, and Update now leads to the choice.
     assert w._screen.mode is None and w._terminal_shown
+    assert desk.buttons() == LOG_BUTTONS and w._splitter.widget(0).isHidden()
     desk.check_found(CLASH)
-    assert w._screen.mode is None
+    assert w._screen.mode is None and w._terminal_shown
     assert wording.UPDATE_TO_CHOOSE in w._banner.label.text()
-    w._btn_update.click()
+    w._banner.button.click()
     assert w._screen.mode is Mode.CHOICE and not w._terminal_shown
     assert len(desk.commands()) == 1
 
 
-def test_clearing_the_log_brings_the_choice_back(desk):
+def test_putting_the_log_away_brings_the_choice_back(desk):
     w = desk.open()
     w._btn_terminal.click()
     assert _wait(lambda: w._runner.question)
     w._runner._session.write(b"n\n")
     desk.to_the_end()
-    w._btn_hide_log.click()
+    w._btn_done.click()
     # Not before the check that follows: this is from before the update.
     assert w._screen.mode is None
     desk.check_found(CLASH)
@@ -269,14 +275,36 @@ def test_a_clash_with_no_answers_worked_out_goes_to_the_terminal(desk):
     assert "--window" not in desk.commands()[0]
 
 
-def test_the_terminal_preference_keeps_the_window_as_it_was(desk):
+def test_the_terminal_preference_leaves_the_questions_to_zypper(desk):
     w = desk.open(show_terminal=True)
     assert w._screen.mode is None
     w._btn_update.click()
     assert w._terminal_shown and _wait(lambda: desk.commands())
     assert "--window" not in desk.commands()[0]
-    # The headline of the steps is for the steps.
-    assert desk.headline == wording.WAITING_FOR_A_CHOICE
+
+
+def test_the_headline_is_the_same_over_the_steps_and_the_terminal(desk):
+    w = desk.open(PLAIN, show_terminal=True)
+    w._btn_update.click()
+    assert w._terminal_shown and desk.headline == "Updating your computer"
+    assert _wait(lambda: w._runner.question)
+    for _view in ("terminal", "steps", "terminal"):
+        assert desk.headline == "The update needs an answer"
+        w._btn_terminal.click()
+
+
+@pytest.mark.parametrize("in_terminal", [False, True])
+def test_the_buttons_stay_put_when_the_view_changes(desk, in_terminal):
+    w = desk.open(PLAIN, show_terminal=in_terminal, script=HANGS)
+    w._btn_update.click()
+    assert _wait(lambda: w._runner.is_running)
+    places = []
+    for _press in range(3):
+        QApplication.processEvents()
+        places.append([b.mapTo(w, b.rect().topLeft()) for b in (w._btn_terminal, w._btn_cancel)])
+        places.append(w.size())
+        w._btn_terminal.click()
+    assert places[:2] == places[2:4] == places[4:]
 
 
 def test_a_removal_zypper_would_not_ask_about_is_asked_about_here(desk):
@@ -518,20 +546,52 @@ def test_stopping_at_a_question_is_no_failure(desk):
     assert w._screen.mode is Mode.STOPPED and desk.headline == "The update was stopped"
 
 
-def test_a_question_nobody_foresaw_opens_the_terminal(desk):
+@pytest.mark.parametrize("in_terminal", [False, True])
+def test_the_view_changes_in_one_go(desk, in_terminal):
+    """A progress bar repaints the window at once, which showed it half changed."""
+
+    class Painted(QObject):
+        during = 0
+
+        def eventFilter(self, _watched, event):  # noqa: N802
+            self.during += event.type() is QEvent.Type.Paint
+            return False
+
+    w = desk.open(PLAIN, show_terminal=in_terminal, script=HANGS)
+    QApplication.processEvents()
+    painted = Painted()
+    QApplication.instance().installEventFilter(painted)
+    try:
+        w._on_update_clicked()
+        starting = painted.during
+        # A bar with nothing on it has nothing to repaint when it is emptied.
+        w._runner.progressChanged.emit("Updating the system", 10, 1000)
+        painted.during = 0
+        w._runner.finished.emit(True, "All updates completed.")
+        ending = painted.during
+    finally:
+        QApplication.instance().removeEventFilter(painted)
+    assert (starting, ending) == (0, 0) and w.updatesEnabled()
+
+
+def test_a_question_nobody_foresaw_sends_the_user_to_the_terminal(desk):
     odd = START + "printf 'What is this? [x/y] (x): '; read a; sleep 1\n" + REMOVE
     w = desk.open(script=odd, dup_non_interactive=True)
     w._btn_update.click()
     assert _wait(lambda: w._runner.question)
-    assert w._terminal_shown and w._screen.view.isHidden()
-    # The steps can be had back, and say where the question is.
-    w._btn_terminal.click()
+    # The window stays as it is, and says what to press.
+    assert not w._terminal_shown and w._screen.view.isVisible()
     assert "in the terminal" in w._screen.view.question.title.text()
+    assert "What is this?" in w._screen.view.question.words.toPlainText()
+    assert w._btn_terminal.isDefault() and w._btn_terminal.hasFocus()
     w._btn_terminal.click()
+    assert w._terminal_shown and not w._btn_terminal.isDefault()
     w._runner._session.write(b"x\n")
     assert _wait(lambda: w._runner.question is None)
-    # It was opened for the question, so it goes with it.
-    assert not w._terminal_shown and w._screen.view.isVisible()
+    # The user opened it, so it goes when the user says so.
+    assert w._terminal_shown
+    w._btn_terminal.click()
+    assert w._screen.view.isVisible() and not w._screen.view.question.isVisible()
 
 
 def test_a_terminal_the_user_opened_stays_open(desk):
@@ -685,17 +745,173 @@ def test_a_new_choice_closes_what_explained_the_old_one(desk):
 
 
 def test_an_update_answered_in_the_terminal_ends_with_its_log(desk):
-    """Also if the user hid it. The screen cannot tell what was installed."""
+    """The screen cannot tell what was installed."""
+    w = desk.open()
+    w._btn_terminal.click()
+    assert _wait(lambda: w._runner.question)
+    w._runner._session.write(b"y\n")
+    desk.to_the_end()
+    assert w._runner.succeeded == {"zypper"}
+    assert w._screen.mode is None and w._terminal_shown
+    # Not the updates from before, nor a guess, until the check is back.
+    assert desk.headline == wording.UPDATE_ENDED
+    assert w._terminal_hint.text() == wording.DONE_READING
+    desk.check_found(ZypperResult())
+    assert desk.headline == wording.UP_TO_DATE and w._terminal_shown
+    assert desk.buttons() == LOG_BUTTONS and not w._btn_update.isEnabled()
+    # A later check with news ends it, as it ends the finished steps.
+    desk.check_found(PLAIN, at="2026-12-27T10:00:00+00:00")
+    assert not w._terminal_shown and w._splitter.widget(0).isVisible()
+
+
+def test_a_terminal_the_user_hid_stays_hidden_at_the_end(desk):
     w = desk.open()
     w._btn_terminal.click()
     assert _wait(lambda: w._runner.question)
     w._btn_terminal.click()
     assert not w._terminal_shown
+    w._runner._session.write(b"n\n")
+    desk.to_the_end()
+    assert not w._terminal_shown and w._splitter.widget(0).isVisible()
+    # Said over the list as over the terminal: its count is from before.
+    assert desk.headline == wording.UPDATE_ENDED
+    desk.check_found(CLASH)
+    assert w._screen.mode is None
+    # The log can be looked at and put aside again. The buttons stay the same.
+    for shown in (True, False, True):
+        w._btn_terminal.click()
+        assert w._terminal_shown is shown and desk.buttons() == LOG_BUTTONS
+        assert w._splitter.widget(0).isVisible() is not shown
+        assert "Continue?" in w._terminal.buffer_text()
+    w._btn_done.click()
+    assert w._screen.mode is Mode.CHOICE and not w._log_hidden
+
+
+def test_a_later_check_with_news_ends_a_hidden_log_too(desk):
+    w = desk.open()
+    w._btn_terminal.click()
+    assert _wait(lambda: w._runner.question)
+    w._btn_terminal.click()
     w._runner._session.write(b"y\n")
     desk.to_the_end()
-    assert w._runner.succeeded == {"zypper"}
-    assert w._screen.mode is None and w._terminal_shown
-    assert desk.headline != wording.UP_TO_DATE
+    desk.check_found(ZypperResult())
+    assert w._log_kept and "_btn_done" in desk.buttons()
+    desk.check_found(CLASH, at="2026-12-27T10:00:00+00:00")
+    assert not w._log_kept and w._screen.mode is Mode.CHOICE
+
+
+def test_an_update_that_has_to_be_started_again_can_be(desk):
+    """The banner says to press Update now, so the button has to be there."""
+    w = desk.open(PLAIN, plan=CHANGED, script="echo '==> Not started'; sleep 0.2; exit 1\n")
+    w._btn_update.click()
+    w._btn_terminal.click()
+    desk.to_the_end()
+    desk.check_found(PLAIN)
+    assert w._terminal_shown and "press Update now again" in w._banner.label.text()
+    assert desk.buttons() == LOG_BUTTONS and w._btn_update.isEnabled()
+    assert w._btn_done.isDefault() and not w._btn_update.isDefault()
+
+
+def test_the_time_goes_on_while_the_terminal_is_shown(desk, monkeypatch):
+    monkeypatch.setattr("tumbleweed_updater.updatescreen._CLOCK_MS", 20)
+    w = desk.open(PLAIN, script=HANGS, dup_non_interactive=True)
+    w._btn_update.click()
+    w._btn_terminal.click()
+    assert "less than a minute" in w._subline.text()
+    monkeypatch.setattr(type(w._runner), "minutes_ago", property(lambda self: 10))
+    assert _wait(lambda: "10 min ago" in w._subline.text(), 1000)
+    w._runner.cancel()
+    desk.to_the_end()
+    assert _wait(lambda: not w._screen._clock.isActive(), 1000)
+
+
+# -- a steady list ------------------------------------------------------------ #
+
+MANY = [Package(f"lib{i:02d}", Action.UPGRADE, "2-1", "1-1", "noarch") for i in range(60)]
+# As zypper does it: downloaded in one order, installed in another, neither of
+# them the list's (measured on 26/12/2026, docs/design/window.md, section 3.4).
+_DOWN = sorted(range(60), key=lambda i: i * 37 % 60)
+_IN = sorted(range(60), key=lambda i: i * 23 % 60)
+SHUFFLED = (
+    START
+    + "".join(
+        f"echo 'Preloading: lib{i:02d}-2-1.noarch.rpm [done]'; sleep 0.01\n" for i in _DOWN
+    )
+    + "".join(
+        f"echo '({n}/60) Installing: lib{i:02d}-2-1.noarch ...[done]'; sleep 0.01\n"
+        for n, i in enumerate(_IN, 1)
+    )
+)
+
+
+@pytest.mark.parametrize("scrolled", [0, 200])
+def test_the_list_never_moves_by_itself(desk, scrolled):
+    w = desk.open(ZypperResult(packages=MANY), script=SHUFFLED, dup_non_interactive=True)
+    w._btn_update.click()
+    shown = w._screen.view.list
+    bar, header = shown.verticalScrollBar(), shown.header()
+    assert _wait(lambda: w._runner.stage is not None and bar.maximum() > 200)
+    bar.setValue(scrolled)
+    seen, words = set(), set()
+
+    def look():
+        seen.add((bar.value(), *(header.sectionSize(n) for n in range(3))))
+        words.update(item.text(2) for _row, item in shown._rows)
+        return not w._runner.is_running
+
+    assert _wait(look, 15000)
+    assert {"Waiting", "Downloaded", "Installed"} <= words
+    assert len(seen) == 1 and seen.pop()[0] == scrolled
+    # Nor at the end, when the headings change.
+    assert w._screen.mode is Mode.FINISHED and shown.groups[0].title == "Updated (60)"
+    assert bar.value() == scrolled
+
+
+def test_a_long_name_does_not_push_the_list_down(desk):
+    w = desk.open(PLAIN, script=HANGS, dup_non_interactive=True)
+    w.resize(480, 420)
+    w._btn_update.click()
+    assert _wait(lambda: w._runner.is_running)
+    now = w._screen.view.now
+    tall = []
+    # Once more than it takes, for the window to settle at its new size.
+    for name in ("lib", "lib", "ghc-skylighting-format-blaze-html-with-a-long-name"):
+        now.show_now(runscreen.Now("Installing", 0.5, f"Installing {name}", "40 of 82"))
+        QApplication.processEvents()
+        tall.append((now.height(), w._screen.view.list.y()))
+    assert tall[1] == tall[2] and now.left.text().endswith("…")
+
+
+def test_the_versions_stay_put_at_the_confirm_step(desk):
+    w = desk.open(PLAIN, script=ASKS_LATE + INSTALL)
+    w._btn_update.click()
+    shown = w._screen.view.list
+    places = {}
+
+    def look():
+        QApplication.processEvents()
+        words = {item.text(2) for _row, item in shown._rows}
+        return shown.header().sectionPosition(1), words
+
+    places["before"] = look()
+    assert _wait(lambda: w._screen.confirming)
+    places["confirm"] = look()
+    w._btn_install.click()
+    desk.to_the_end()
+    places["after"] = look()
+    assert len({place for place, _words in places.values()}) == 1
+    # Nothing is being done at that step, so nothing says that it is.
+    assert [words for _place, words in places.values()] == [{"Waiting"}, {""}, {"Installed"}]
+
+
+def test_another_list_starts_at_the_top(desk):
+    w = desk.open(CLASH)
+    shown = w._screen.view.list
+    shown.show_groups(runscreen.groups(runscreen.Work(MANY)), running=True)
+    shown.verticalScrollBar().setValue(100)
+    assert shown.verticalScrollBar().value() == 100
+    shown.show_groups(runscreen.groups(runscreen.Work(MANY[1:])), running=True)
+    assert shown.verticalScrollBar().value() == 0
 
 
 def test_stop_between_two_kinds_of_flatpak_leaves_one_out(desk):

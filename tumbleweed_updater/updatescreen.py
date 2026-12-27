@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import replace
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 
 from . import choices, runscreen
 from .choices import Answer, Card, Choice, Option, Pick
@@ -24,8 +24,8 @@ from .runview import RunView
 from .sources import FirmwareUpdate, FlatpakRef, ZypperResult
 from .wording import WAITING_FOR_A_CHOICE
 
-# In place of a question that only the terminal can take, once the user has
-# gone back to the steps.
+# In place of a question that only the terminal can take. The user opens it: the
+# window does not change to another view by itself (docs/design/window.md).
 _IN_TERMINAL = Card(
     "The update needs an answer in the terminal",
     "The question is below. Press Show terminal, type your answer there and press "
@@ -34,11 +34,14 @@ _IN_TERMINAL = Card(
 )
 
 
+_CLOCK_MS = 5000
+
+
 class UpdateScreen(QObject):
     # The headline or the buttons may have to change.
     changed = Signal()
-    # A question has come up that only the terminal can take, or has gone.
-    needsTerminal = Signal(bool)
+    # A question has come up that only the terminal can take.
+    needsTerminal = Signal()
 
     def __init__(self, runner: UpdateRunner, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -54,11 +57,15 @@ class UpdateScreen(QObject):
         self._at_stake: list[str] = []
         self._groups: list[Group] = []
         self._card: Card | None = None
-        self._terminal_has_it = False
         self._left = 0
         self._stopped_text = ""
         self._offer_terminal = False
         self._headline: tuple[str, str | None] | None = None
+        # The headline says how long ago the update started. The view has no
+        # ticks to give while the terminal is shown in its place.
+        self._clock = QTimer(self)
+        self._clock.setInterval(_CLOCK_MS)
+        self._clock.timeout.connect(self._refresh_headline)
         self.view.picked.connect(self._on_picked)
         self.view.answered.connect(self._on_answered)
         self.view.tick.connect(self.draw)
@@ -122,8 +129,8 @@ class UpdateScreen(QObject):
         self.mode = Mode.RUNNING
         self._left = left
         self._card = None
-        self._terminal_has_it = False
         self.offer_restart = False
+        self._clock.start()
         self._take(work)
 
     def finish(self, *, offer_restart: bool, restart: bool) -> None:
@@ -174,6 +181,11 @@ class UpdateScreen(QObject):
         card = self._card if self.mode is Mode.RUNNING else None
         return card is not None and any(a.stops for a in card.answers)
 
+    @property
+    def terminal_has_it(self) -> bool:
+        """Whether the question that is waiting can only be answered there."""
+        return self.mode is Mode.RUNNING and self._card is _IN_TERMINAL
+
     def _can_answer(self, question: Question) -> bool:
         """Whether the screen may answer, or the user has to in the terminal.
 
@@ -190,24 +202,19 @@ class UpdateScreen(QObject):
         if not self.confirming:
             if self._can_answer(question):
                 self._card = choices.during(question, self._runner.times_asked())
-            if self._card is None:
-                self._card = _IN_TERMINAL
-                self._terminal_has_it = True
+            self._card = self._card or _IN_TERMINAL
             self.view.show_question(self._steps(), self._card, question.words)
         self.draw()
         self._say_changed()
-        if self._terminal_has_it:
-            self.needsTerminal.emit(True)
+        if self.terminal_has_it:
+            self.needsTerminal.emit()
 
     def _on_question_gone(self) -> None:
         if self.mode is not Mode.RUNNING:
             return
         self._card = None
-        had_it, self._terminal_has_it = self._terminal_has_it, False
         self.draw()
         self._say_changed()
-        if had_it:
-            self.needsTerminal.emit(False)
 
     def _on_answered(self, answer: Answer) -> None:
         self._runner.answer(answer.send, stops=answer.stops)
@@ -261,6 +268,11 @@ class UpdateScreen(QObject):
             self.view.show_running(
                 self._steps(), self._now(), self._groups, self._state_of
             )
+        self._refresh_headline()
+
+    def _refresh_headline(self) -> None:
+        if self.mode is not Mode.RUNNING:
+            self._clock.stop()
         if self.headline() != self._headline:
             self._say_changed()
 
