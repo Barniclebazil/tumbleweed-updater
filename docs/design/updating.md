@@ -87,8 +87,9 @@ user has seen which packages go and a dry run has removed exactly those.
 leftover when all of these are true:
 
 1. It is listed in `/var/lib/zypp/AutoInstalled`, so nobody asked for it by name.
-2. No package that stays requires or recommends it.
-3. It was not added to go with another package, as a translation is. Of the 265
+2. No package that stays requires or recommends it. A package that is updated at the
+   same time is judged by its new version ([choices.md](choices.md), section 2.7).
+3. It was not added to go with another package that stays, as a translation is. Of the 265
    translation packages measured, 262 say so with a `locale(…)` provide, 4 have
    a supplement and 3 have neither, so names ending in `-lang` count as well. A
    translation is a leftover only together with what it translates.

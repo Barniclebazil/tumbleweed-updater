@@ -82,9 +82,10 @@ full. `clash.explain()` works them out with further dry runs, which change nothi
 | A package goes back to an older version | Does it without asking | No choice is needed. It is in the list | – |
 
 "In use" is decided by `leftovers.still_wanted()`: the user installed the package, or a
-package that stays requires or recommends it, or it has a menu entry, or this app or the
-computer cannot do without it (`clash.vital()`). A package that
-includes a system service also counts, because a service runs without anybody opening it.
+package that stays requires or recommends it in the version it has after the update, or it
+has a menu entry, or this app or the computer cannot do without it (`clash.vital()`). A
+package that includes a system service also counts, because a service runs without anybody
+opening it. Section 2.7 lists what does not count.
 
 A command does not count as use, but the window names it. The Clean up window lists such a
 package under "You may be using these" and recommends nothing, because removing it there
@@ -106,11 +107,13 @@ any more, so the question returns with later updates until the package is remove
 The same applies to packages that would lose their extra codecs because Settings lets
 packages change vendor (section 2.6).
 
-A package that is replaced is left out. `zypper search --details --obsoletes --match-exact
-"NAME = VERSION"` names what replaces it, and that package is among those going in. The
-version is part of the question on purpose. By name alone, zypper lists xorg-x11-server for
-every version of xorg-x11-driver-video, although it replaces only versions below 7.6_1
-(measured, zypper 1.14.103). One search takes 0.4s.
+A package that is replaced is left out. So is one that comes in under the same name in the
+same update, as a driver for the next kernel does.
+`zypper search --details --obsoletes --match-exact "NAME = VERSION"` names what replaces
+it, and that package is among those going in. The version is part of the question on
+purpose. By name alone, zypper lists xorg-x11-server for every version of
+xorg-x11-driver-video, although it replaces only versions below 7.6_1 (measured, zypper
+1.14.103). One search takes 0.4s.
 
 ### 2.2 Working out "hold"
 
@@ -188,7 +191,11 @@ changed. If the plan does not hold, the question is left to the user, in the ter
 ### 2.5 Pause after "Hold"
 
 The same conflict is not raised again for seven days (`choices.PAUSE_DAYS`,
-`SettingsStore.keeping()`). It is the same if the same packages are at stake. Other updates
+`SettingsStore.keeping()`). It is the same if every package in use that it is about is
+already on hold (`choices.same_clash()`). A library that nothing uses may join them, and one
+of them may be resolved. If no package in use is left in it, the question is asked again.
+Until 31 December 2026 the packages at stake had to be exactly the same, and the user was
+asked about libcodec2 four times in four days. Other updates
 are still shown, counted and installed, always with `--keep`. Without the pause, the
 question would come back with every check, since holding a package does not settle the
 conflict. The pause starts when the update has finished, ends early if the conflict goes away or
@@ -249,6 +256,70 @@ Not covered, because zypper reports no conflict:
    shows them, without a warning.
 2. The openh264 package is replaced by an empty one, and H.264 video no longer plays
    ([186237](https://forums.opensuse.org/t/186237)).
+
+### 2.7 Removals that are no conflict
+
+On 31 December 2026 the app had held `libcodec2-1_2` for three days as a conflict. No
+package used it, zypper asked nothing about it, and openSUSE lists it for removal
+(`weakremover(…)` in `openSUSE-release`). According to zypper's history on the user's
+computer, `zypper dup` removed 149 packages between September and December 2026, and 139 of
+them were libraries. The package name of a library contains its version, so the next version
+comes in as another package and the old one goes. An update of that kind must not raise a
+question.
+
+| Removal | Why it was called a conflict | Now |
+|---|---|---|
+| A library whose users move to the next version in the same update | The users were judged by their installed version | They are judged by the version the update installs (`leftovers._on_offer()`) |
+| A copy of a library for newer processors (`…-x86-64-v3`) | It has a supplement, `(libfoo = 1.2 and patterns-glibc-hwcaps-x86_64_v3)`, and every supplement counted | It never counts by itself. Without it, programs use the ordinary library |
+| A package added to go with two others, one of which goes | The same | The supplement is read as a condition (`leftovers.holds()`). It counts only while it still holds |
+| A package named after "if" in a dependency, as b in "(a if b)" | Every name counted | Only what is asked for counts |
+| A pattern that openSUSE has dropped | The user or the installer chose it | It contains no program, and its packages stay. In a conflict that zypper asks about it still counts |
+| A driver that comes in again for the next kernel | Its old version goes | It counts as replaced |
+| A package that was on hold before | zypper had forgotten that it installed the package by itself | `run-update` puts that back |
+
+These still raise a question:
+
+1. A package the user installed by name, a library included. A program that did not come as
+   a package may use it, and rpm does not know. The libraries that `opi codecs` installs by
+   name are among these.
+2. A package that the new version of its user still requires. zypper never leaves a
+   requirement unmet, so something else provides it then, and that may do less. FFmpeg's
+   "mini-libs" are an example.
+3. A package that is still recommended.
+4. A package with a command that a pattern lists, also if the pattern's new version does not.
+   The installer gave the program to the user, and openSUSE has now dropped it.
+5. A package added for a device, whatever else it was added for. Nobody can tell from the
+   package lists whether the device is there.
+6. A kernel, although the next one comes in under the same name. It may be the one in use.
+7. Anything about which zypper or rpm gives no answer.
+
+The new versions are looked up with one call of `zypper info --requires --recommends`, with
+the name of every package that comes in. A new package counts as well, since it may be a
+part split off from one that is installed. `zypper search` is not suitable. It finds a
+dependency such as "(gdm or lightdm or sddm)" by its first name only, and a draft that used
+it left out packages that were still in use. For the 3 976 packages on the user's computer,
+`zypper info` lists the same dependencies as rpm, apart from two kinds that make no
+difference here: what a package provides itself, and older versions of glibc. It takes 2.4s
+for 581 packages and about 15s for 3 900 (measured, 1.14.101 and 1.14.103). If it shows
+another version than the one that comes in, the installed version counts too.
+
+zypper keeps the packages it installed by itself in `/var/lib/zypp/AutoInstalled`. An
+update in which such a package is locked takes it off that list, and it then looks as if the
+user had chosen it (measured, 1.14.101, with and without a lock).
+`leftovers.mark_automatic()` puts back those that were on the list before, as soon as zypper
+has ended. zypper read the restored list correctly, and the marks were still there after a
+further zypper transaction. A lock of the user's own in `/etc/zypp/locks` has the same
+effect. The app does not correct that.
+
+Test packages for ten removals were offered to both versions of the code in the container
+on 31 December 2026. zypper asked nothing. The old code raised a question about all ten.
+The new code raises it about three: a program chosen by name, a package still recommended
+and a library whose place is taken by another provider.
+
+The container itself is a Tumbleweed system of 3 October 2026 with 544 packages. It was also
+offered the real package lists of 31 December 2026, in dry runs only. zypper would remove 10
+packages, and it asked nothing. The old code raised a question about seven of them, all
+libraries. The new code raised none.
 
 ## 3 Questions while the update runs
 

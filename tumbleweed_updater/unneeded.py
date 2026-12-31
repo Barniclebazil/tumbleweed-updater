@@ -147,9 +147,9 @@ class _System:
     gives: dict[str, set[str]] = field(default_factory=dict)
     files: dict[str, list[str]] = field(default_factory=dict)
     belongs_to: dict[str, set[str]] = field(default_factory=dict)
-    # Those of belongs_to that say so with a supplement, which can also name a
-    # device. The others are translations.
-    supplements: set[str] = field(default_factory=set)
+    # Those of belongs_to that say so with a supplement, and what it says. It can
+    # also name a device. The others are translations.
+    supplements: dict[str, set[str]] = field(default_factory=dict)
     uses: dict[str, set[str]] = field(default_factory=dict)
     used_by: dict[str, set[str]] = field(default_factory=dict)
     # Installed in several versions at once, as kernels are. zypper has its own
@@ -165,12 +165,23 @@ class _System:
             if giver != name
         }
 
+    def lost_its_reason(self, name: str, going: set[str]) -> bool | None:
+        """Whether nothing *name* was added for is left once *going* are gone.
 
-def _supplemented(value: str) -> set[str]:
-    """What a supplement names. "packageand(a:b)" is the old way to say both."""
-    if value.startswith("packageand(") and value.endswith(")"):
-        return set(value.removeprefix("packageand(")[:-1].split(":"))
-    return leftovers._capabilities(value)
+        "(a and b)" is lost if a goes, although b stays. None if it may be there
+        for a device, or for a package that went earlier."""
+        conditions = self.supplements.get(name)
+        if not conditions:
+            companions = self.companions(name)
+            return companions <= going if companions else None
+
+        def there(capability: str) -> bool:
+            return bool(self.gives.get(capability))
+
+        def still_there(capability: str) -> bool:
+            return bool(self.gives.get(capability, set()) - going)
+
+        return leftovers.lost(conditions, there, still_there)
 
 
 def _read_system() -> _System | None:
@@ -197,8 +208,8 @@ def _read_system() -> _System | None:
             if not mode.startswith("d"):
                 system.files.setdefault(name, []).append(path)
         elif kind == "S":
-            system.supplements.add(name)
-            system.belongs_to.setdefault(name, set()).update(_supplemented(value))
+            system.supplements.setdefault(name, set()).add(value)
+            system.belongs_to.setdefault(name, set()).update(leftovers.named_in(value))
         elif kind == "U":
             needs.append((name, value))
         elif kind == "N":
@@ -297,8 +308,7 @@ def _came_along(name: str, going: set[str], system: _System) -> bool:
     something that is no package, such as a piece of hardware."""
     if name not in system.belongs_to:
         return True
-    companions = system.companions(name)
-    return bool(companions) and companions <= going
+    return system.lost_its_reason(name, going) is True
 
 
 def _commands(files: list[str]) -> list[str]:
@@ -316,11 +326,13 @@ def _sign_of_use(name: str, going: set[str], system: _System) -> tuple[Why, str]
         return Why.COMMAND, name if name in commands else commands[0]
     if any(_SERVICE.match(path) for path in files):
         return Why.SERVICE, ""
-    companions = system.companions(name)
-    if companions - going:
-        return Why.GOES_WITH, min(companions - going)
-    if name in system.supplements and not companions:
-        return Why.ADDED_FOR, ""
+    if name in system.belongs_to:
+        lost = system.lost_its_reason(name, going)
+        staying = system.companions(name) - going
+        if staying and not lost:
+            return Why.GOES_WITH, min(staying)
+        if name in system.supplements and lost is None:
+            return Why.ADDED_FOR, ""
     if any(not _SAYS_NOTHING.match(path) for path in files):
         return Why.OTHER_FILES, ""
     return None

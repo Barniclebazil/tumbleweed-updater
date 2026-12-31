@@ -162,6 +162,44 @@ def test_keeping_pins_the_packages_for_the_update_only(monkeypatch, world):
     assert world["calls"][-1] == ["zypper", "clean"]
 
 
+@pytest.mark.parametrize("code", [0, 8])
+def test_after_keeping_zypper_still_knows_what_it_installed_itself(
+    monkeypatch, world, tmp_path, code
+):
+    auto = tmp_path / "AutoInstalled"
+    auto.write_text("# generated\nbash\nlib\n")
+    monkeypatch.setattr(helper.leftovers, "AUTO_INSTALLED", str(auto))
+    monkeypatch.setattr(helper.leftovers, "_rpm", lambda *a: "bash\nlib\nprog\n")
+    kept = ZypperResult(packages=[_update("free")]), ["lib", "prog"]
+    monkeypatch.setattr(clash, "keep", lambda names, solver: kept)
+    monkeypatch.setattr(clash.mirrorspeed, "whole_config", lambda: "[main]\n")
+    world["dup"] = code
+    run = helper._run_zypper
+
+    def forgets_what_is_locked(argv):
+        if "dup" in argv:
+            auto.write_text("# generated\nbash\n")
+        return run(argv)
+
+    monkeypatch.setattr(helper, "_run_zypper", forgets_what_is_locked)
+    _main(monkeypatch, "--window=3", "--keep=prog")
+    # prog was the user's own choice, and stays that.
+    assert auto.read_text() == "# generated\nbash\nlib\n"
+
+
+def test_a_stop_waits_until_the_marks_are_back(monkeypatch, world):
+    during = []
+    kept = ZypperResult(packages=[_update("free")]), ["prog"]
+    monkeypatch.setattr(clash, "keep", lambda names, solver: kept)
+    monkeypatch.setattr(clash.mirrorspeed, "whole_config", lambda: "[main]\n")
+    blocked = lambda: helper.signal.pthread_sigmask(helper.signal.SIG_BLOCK, ())  # noqa: E731
+    monkeypatch.setattr(helper.leftovers, "mark_automatic", lambda _n: during.append(blocked()))
+    before = blocked()
+    assert _main(monkeypatch, "--window=3", "--keep=prog") == 0
+    assert {helper.signal.SIGINT, helper.signal.SIGTERM} <= during[0]
+    assert blocked() == before
+
+
 def test_keeping_that_no_longer_works_stops_it(monkeypatch, world):
     monkeypatch.setattr(clash, "keep", lambda names, solver: None)
     assert _not_started(world, _main(monkeypatch, "--window=3", "--keep=prog"))

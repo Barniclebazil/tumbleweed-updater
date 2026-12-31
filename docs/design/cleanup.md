@@ -46,7 +46,8 @@ the second group, with the first of these reasons that applies (`Why`):
 1. It has an entry in the application menu.
 2. It includes a command.
 3. It includes a service, a timer, an autostart entry or a scheduled job.
-4. It belongs to a package that is staying, as a translation does.
+4. It belongs to a package that is staying, as a translation does. A package added to go
+   with two others belongs to neither once one of them goes (`_System.lost_its_reason()`).
 5. It was added for a device, or for a package that is no longer there.
 6. It includes files other than libraries, licences, manuals and translations. This
    finds plug-ins such as `qt6-sql-mysql`, which a program looks for while it runs

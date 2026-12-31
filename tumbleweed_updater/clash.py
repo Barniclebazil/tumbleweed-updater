@@ -280,13 +280,24 @@ def _obsoleting(going: list[Package]) -> set[tuple[str, str]]:
     return {(s.get("name", ""), s.get("edition", "")) for s in root.iter("solvable")}
 
 
+def _coming(result: ZypperResult) -> set[tuple[str, str]]:
+    """What *result* installs, by name and version."""
+    return {(p.name, p.new_version) for p in result.packages if p.new_version}
+
+
 def replaced(result: ZypperResult) -> list[str]:
-    """Those of the removals in *result* that something going in replaces."""
+    """Those of the removals in *result* that something going in replaces.
+
+    Under another name, or under the same one: a driver that can be installed in
+    several versions, one for each kernel, goes in one and comes in another. Not
+    so a kernel. The one that goes may be the one in use, or the one to go back to."""
+    coming = _coming(result)
+    names = {name for name, _version in coming if not name.startswith("kernel-")}
     going = [p for p in result.packages if p.action is Action.REMOVE]
-    coming = {(p.name, p.new_version) for p in result.packages if p.new_version}
-    if not going or not coming or not _obsoleting(going) & coming:
-        return []
-    staying = {p.name for p in going if not _obsoleting([p]) & coming}
+    others = [p for p in going if p.name not in names]
+    staying = {p.name for p in others}
+    if others and coming and _obsoleting(others) & coming:
+        staying = {p.name for p in others if not _obsoleting([p]) & coming}
     return [name for name in removals(going) if name not in staying]
 
 
@@ -300,11 +311,28 @@ def _files(names: list[str]) -> dict[str, list[str]]:
     return files
 
 
-def _wanted(going: list[str], files: dict[str, list[str]]) -> list[str]:
+def _dropped_pattern(name: str, files: list[str]) -> bool:
+    """Whether *name* is a pattern: a list of packages, and nothing in it. Those
+    packages stay when openSUSE drops the list."""
+    only_text = bool(files) and all(map(leftovers._ONLY_TEXT.match, files))
+    return only_text and name.startswith("patterns-")
+
+
+def _wanted(
+    going: list[str],
+    files: dict[str, list[str]],
+    coming: set[tuple[str, str]],
+    asked: bool,
+) -> list[str]:
     """Those of *going* that are still in use. A service runs unseen, so a
     package with one counts whoever installed it. rpm does not know what this app
-    uses if it was put here by "make install"."""
-    wanted = {*leftovers.still_wanted(going), *vital(going)}
+    uses if it was put here by "make install".
+
+    *asked*: zypper has a question of its own. Without one a pattern goes only
+    because openSUSE has dropped it, and that is nothing to ask about."""
+    if not asked:
+        going = [n for n in going if not _dropped_pattern(n, files.get(n, []))]
+    wanted = {*leftovers.still_wanted(going, coming), *vital(going)}
     return [
         name
         for name in going
@@ -337,7 +365,8 @@ def explain(result: ZypperResult, solver_args: list[str] | None = None) -> None:
     trial.replaced = replaced(trial)
     going = [n for n in removals(trial.packages) if n not in trial.replaced]
     files = _files(going) if going else {}
-    wanted = _wanted(going, files) if going else []
+    asked = result.needs_decision
+    wanted = _wanted(going, files, _coming(trial), asked) if going else []
     if not result.needs_decision:
         if not wanted and not (allowed and changes):
             return

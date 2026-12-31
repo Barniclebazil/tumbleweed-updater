@@ -87,9 +87,11 @@ def zypper(monkeypatch, tmp_path):
     monkeypatch.setattr(sources.subprocess, "run", fake.run)
     monkeypatch.setattr(clash, "LOCKS_FILE", str(tmp_path / "locks"))
     monkeypatch.setattr(mirrorspeed, "whole_config", lambda: "[main]\nmine = 1\n")
-    monkeypatch.setattr(
-        clash.leftovers, "still_wanted", lambda names: [n for n in names if n == "steam"]
-    )
+    def still_wanted(names, coming):
+        fake.coming = coming
+        return [n for n in names if n in ("steam", "patterns-steam")]
+
+    monkeypatch.setattr(clash.leftovers, "still_wanted", still_wanted)
     monkeypatch.setattr(
         clash.leftovers, "_rpm", lambda *a: fake.run(["rpm", *a]).stdout
     )
@@ -508,3 +510,55 @@ def test_what_only_this_app_uses_does_not_go_unasked(zypper):
     z = check_zypper()
     clash.explain(z)
     assert z.needs_decision and z.unasked and z.still_wanted == ["python3-pyte"]
+
+
+def test_what_the_update_installs_is_told_to_the_judge(zypper):
+    # A library's users are often updated with it, to a version that uses the next.
+    zypper.dup = lambda _argv, _p: _summary(to_upgrade=["prog"], to_remove=["oldlib"])
+    z = check_zypper()
+    clash.explain(z)
+    assert zypper.coming == {("prog", "2-1")}
+    assert not z.needs_decision and z.count == 2
+
+
+def test_another_version_under_the_same_name_is_no_removal(zypper):
+    # A driver for the last kernel makes way for the one for the next.
+    zypper.dup = lambda _argv, _p: _summary(to_install=["steam"], to_remove=["steam"])
+    z = check_zypper()
+    clash.explain(z)
+    assert not z.needs_decision and z.replaced == ["steam"]
+    assert not [argv for argv in zypper.calls if "--obsoletes" in argv]
+
+
+def test_a_kernel_is_not_replaced_by_the_next_one(zypper):
+    # The one that goes may be the one in use.
+    zypper.dup = lambda _argv, _p: _summary(
+        to_install=["kernel-default"], to_remove=["kernel-default"]
+    )
+    z = check_zypper()
+    assert clash.replaced(z) == []
+
+
+@pytest.mark.parametrize(
+    "files, asks",
+    [
+        (["/usr/share/doc/packages/patterns", "/usr/share/doc/packages/patterns/x.txt"], False),
+        (["/usr/bin/steam"], True),
+        ([], True),  # rpm did not say
+    ],
+)
+def test_a_pattern_that_was_dropped_is_no_question(zypper, files, asks):
+    zypper.dup = lambda _argv, _p: _summary(to_remove=["patterns-steam"])
+    zypper.files["patterns-steam"] = files
+    z = check_zypper()
+    clash.explain(z)
+    assert z.needs_decision is asks
+
+
+def test_a_pattern_in_a_clash_still_counts(zypper):
+    # Not dropped: zypper asks, and the packages it lists would lose their reason.
+    zypper.dup = _clashing("patterns-steam")
+    zypper.files["patterns-steam"] = ["/usr/share/doc/packages/patterns/x.txt"]
+    z = check_zypper()
+    clash.explain(z)
+    assert z.still_wanted == ["patterns-steam"]

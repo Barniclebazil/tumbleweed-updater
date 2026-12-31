@@ -105,6 +105,7 @@ if os.path.isdir(os.path.join(_REPO, "tumbleweed_updater")):
 
 from tumbleweed_updater import (  # noqa: E402
     clash,
+    leftovers,
     mirrorspeed,
     packagekit,
     repos,
@@ -538,11 +539,25 @@ def _plan(own: _Own, args: list[str]) -> tuple[statusfile.Plan, list[str], list[
 
 
 @contextlib.contextmanager
+def _uninterrupted():
+    """Let a Stop wait until the end of the block, which is a short one."""
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+
+
+@contextlib.contextmanager
 def _pinned(names: list[str]):
-    """Keep zypper off *names* for the length of the block."""
+    """Keep zypper off *names* for the length of the block.
+
+    zypper then forgets which of them it had installed by itself, so that is put
+    back afterwards. See leftovers.mark_automatic()."""
     if not names:
         yield
         return
+    automatic = leftovers.marked_automatic(names)
     before = os.environ.get("ZYPP_CONF")
     with clash.pins(names) as env:
         os.environ.update(env)
@@ -553,6 +568,8 @@ def _pinned(names: list[str]):
                 del os.environ["ZYPP_CONF"]
             else:
                 os.environ["ZYPP_CONF"] = before
+            with _uninterrupted():
+                leftovers.mark_automatic(automatic)
 
 
 def _flatpak(args: list[str]) -> int:

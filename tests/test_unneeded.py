@@ -69,6 +69,12 @@ PACKAGES = {
         "FILES": ["-rwxr-xr-x\t/usr/lib/libnss_wins.so.2"],
     },
     "glibc-32bit": {},
+    # The copy of a library for newer processors. The pattern always stays.
+    "libjasper7-x86-64-v3": {
+        "FILES": [LIB + "glibc-hwcaps/x86-64-v3/libjasper.so.7.0.0"],
+        "SUPPLEMENTNAME": ["(libjasper7 = 1.0 and patterns-glibc-hwcaps-x86_64_v3)"],
+    },
+    "patterns-glibc-hwcaps-x86_64_v3": {},
     "libnss_mine2": {"FILES": [LIB + "libnss_mine.so.2"]},
     "libpreload": {"FILES": [LIB + "libpreload.so"]},
     "libboost1_90": {"FILES": [LIB + "libboost-1.90.0.so"]},
@@ -207,6 +213,22 @@ def test_a_sign_of_use_makes_a_package_doubtful(system, name, why):
 
 def test_a_translation_of_something_gone_is_a_plain_leftover(system):
     assert [i.name for i in _found(system, "gone-lang").leftovers] == ["gone-lang"]
+
+
+def test_a_faster_copy_goes_with_its_library(system, monkeypatch):
+    names = ["libjasper7", "libjasper7-x86-64-v3"]
+    found = _found(system, *names)
+    assert [i.name for i in found.leftovers] == names and found.doubtful == []
+    assert _why(_found(system, names[1])) == {names[1]: (Why.GOES_WITH, "libjasper7")}
+
+
+def test_a_driver_that_also_goes_with_a_package_is_not_a_plain_leftover(
+    system, monkeypatch
+):
+    says = ["modalias(pci:v1)", "libjasper7"]
+    monkeypatch.setitem(PACKAGES["driver"], "SUPPLEMENTNAME", says)
+    found = _found(system, "driver", "libjasper7")
+    assert _why(found) == {"driver": (Why.ADDED_FOR, "")}
 
 
 def test_a_translation_is_as_doubtful_as_its_program(system):
