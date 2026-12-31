@@ -436,14 +436,25 @@ def before(z: ZypperResult, snapshots_ok: bool = True) -> Choice | None:
 # --------------------------------------------------------------------------- #
 
 
+def same_clash(z: ZypperResult, names: list[str]) -> bool:
+    """Whether the question in *z* is one the user answered by keeping *names*.
+
+    It is about the packages still in use. A library that nothing uses may join
+    them with any update, and one of them may be settled: neither is a new
+    question. With none in use left, holding has lost its reason, unless it was
+    about these unused ones from the start."""
+    in_use = {*z.still_wanted, *z.supplier_changes}
+    return in_use <= set(names) if in_use else set(z.at_stake) == set(names)
+
+
 def apply_pause(z: ZypperResult, names: list[str]) -> ZypperResult:
     """*z* as it is shown while the user is keeping *names*.
 
-    Only for the same clash: the same packages at stake. What can be installed
-    without touching them is then an ordinary list of updates."""
+    Only for the same clash. What can be installed without touching the packages
+    at stake is then an ordinary list of updates."""
     if not (names and z.needs_decision and z.kept is not None):
         return z
-    if set(z.at_stake) != set(names):
+    if not same_clash(z, names):
         return z
     return replace(
         z,

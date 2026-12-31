@@ -539,7 +539,7 @@ class MainWindow(QMainWindow):
         kept, z = self._settings.keeping(), self._checked
         if kept is None or z.error or (z.needs_decision and not z.settled):
             return
-        if not z.needs_decision or set(z.at_stake) != set(kept[0]):
+        if not z.needs_decision or not choices.same_clash(z, kept[0]):
             self._settings.set_keeping([])
 
     def _recheck_with_own_options(self, status: UpdateStatus) -> None:

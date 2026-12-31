@@ -384,6 +384,19 @@ def test_another_clash_is_a_new_question(desk):
     assert w._screen.mode is Mode.CHOICE and desk.store.keeping() is None
 
 
+def test_an_unused_library_that_goes_as_well_does_not_end_the_hold(desk):
+    until = date.today() + timedelta(days=3)
+    desk.store.set_keeping(["prog"], until)
+    w = desk.open()
+    old = Package("oldlib", Action.REMOVE, "", "1-1", "x86_64")
+    found = ZypperResult(
+        needs_decision=True, settled=[GONE, old, LIB], kept=[TOOL], still_wanted=["prog"]
+    )
+    desk.check_found(found)
+    assert w._screen.mode is None and desk.store.keeping() == (["prog"], until)
+    assert w._status.zypper.keeping == ["prog", "oldlib"]
+
+
 def test_keeping_with_nothing_else_to_install_starts_nothing(desk):
     w = desk.open(ZypperResult(needs_decision=True, settled=[GONE, LIB], kept=[]))
     w._screen.view.choice.cards[1].radio.click()

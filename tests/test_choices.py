@@ -136,9 +136,31 @@ def test_the_pause_turns_the_same_clash_into_ordinary_updates():
     )
 
 
-@pytest.mark.parametrize("names", [[], ["prog"], ["prog", "helper", "more"]])
+@pytest.mark.parametrize("names", [[], ["prog"], ["helper", "more"]])
 def test_another_clash_is_asked_about(names):
     assert apply_pause(_clash(), names).needs_decision
+
+
+def test_an_unused_library_more_or_a_settled_package_less_is_the_same_clash():
+    """On 28 to 31/12/2026 the same question came four times in a week."""
+    more = _clash(going=("prog", "helper", "oldlib"), wanted=["prog"])
+    paused = apply_pause(more, ["prog", "helper"])
+    assert not paused.needs_decision
+    assert paused.keeping == ["prog", "helper", "oldlib"], "the helper is told of all"
+    less = _clash(wanted=["prog"])
+    assert not apply_pause(less, ["prog", "helper", "settled"]).needs_decision
+
+
+def test_holding_ends_when_nothing_in_use_is_left_in_the_clash():
+    # prog was the reason to hold, and helper alone can go.
+    assert apply_pause(_clash(going=("helper",)), ["prog", "helper"]).needs_decision
+
+
+def test_one_more_package_in_use_is_a_new_question():
+    more = _clash(going=("prog", "helper", "game"), wanted=["prog", "game"])
+    assert apply_pause(more, ["prog", "helper"]).needs_decision
+    codec = _clash(wanted=["prog"], supplier_changes=["codec"])
+    assert apply_pause(codec, ["prog", "helper"]).needs_decision
 
 
 def test_no_pause_when_keeping_no_longer_works():
