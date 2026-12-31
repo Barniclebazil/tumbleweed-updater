@@ -38,10 +38,10 @@ def versions(p) -> tuple[str, str]:
 
 
 def add_package_rows(group: QTreeWidgetItem, packages) -> None:
-    """Add *packages* under *group*, split by kind when there is more than one.
+    """Add *packages* under *group*, with a heading per kind.
 
-    A list that is all updates stays flat. A mixed one gets a heading per kind,
-    so a removal is not one line among hundreds of updates.
+    Only a list that is all updates stays flat. In any other, a removal must not
+    be one line among hundreds of updates, nor look like an update itself.
     """
     arches = [p.arch for p in packages if p.arch not in USUAL_ARCHES]
     usual_arch = max(set(arches), key=arches.count) if arches else ""
@@ -51,7 +51,7 @@ def add_package_rows(group: QTreeWidgetItem, packages) -> None:
         if not rows:
             continue
         parent = group
-        if len(kinds) > 1:
+        if kinds != {Action.UPGRADE}:
             parent = QTreeWidgetItem([f"{title} ({len(rows)})"])
             group.addChild(parent)
             parent.setFirstColumnSpanned(True)

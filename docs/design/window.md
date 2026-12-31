@@ -27,10 +27,12 @@ it:
 The update list (`mainwindow.py`) has columns Package / Installed
 / New; `updatelist.package_label()` adds the architecture only when it is
 unusual, and `updatelist.add_package_rows()` adds kind headings
-(`updatelist.KIND_TITLES`) only when kinds are mixed, removals first. The System
-and Flatpak tickboxes sit on the group rows (`updatelist.GroupToggle`, as is the
-firmware one), which keeps `_chk_system`/`_chk_flatpak` behaving like the
-QCheckBoxes they replaced.
+(`updatelist.KIND_TITLES`), removals first, unless every package is an update. A
+list of one other kind had no heading until 0.18.2, and an empty New column was the
+only sign that its packages were to be removed (the user chose the heading over the word
+"Removed" in that column, 31 December 2026). The System and Flatpak tickboxes sit on
+the group rows (`updatelist.GroupToggle`, as is the firmware one), which keeps
+`_chk_system`/`_chk_flatpak` behaving like the QCheckBoxes they replaced.
 
 An empty list is replaced by the mark and one line (`_list_stack`,
 `_empty_list_text()`). `_arrange()` decides which of the list, the update screen and the

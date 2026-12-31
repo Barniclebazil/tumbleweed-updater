@@ -1486,6 +1486,24 @@ def test_a_list_of_only_updates_stays_flat_and_names_odd_architectures(window):
     assert names == ["mesa", "wine-32bit (i586)", "kernel-default"]
 
 
+def test_a_list_of_one_other_kind_says_what_happens_to_the_packages(window):
+    # On 31 December 2026 the update was the removal of three old libraries, and
+    # an empty column was the only sign of it.
+    old = ("libcodec2-1_2", "libcodec2-1_2-32bit", "libcodec2-1_2-x86-64-v3")
+    window.apply_zypper_status(UpdateStatus(zypper=ZypperResult(packages=[
+        Package(name, Action.REMOVE, "", "1.2.0-2.8", "x86_64") for name in old
+    ])))
+    kind, = _rows(window._tree.topLevelItem(0))
+    assert kind.text(0) == "To be removed (3)"
+    assert [row.text(0) for row in _rows(kind)] == list(old)
+
+    window.apply_zypper_status(UpdateStatus(zypper=ZypperResult(packages=[
+        Package("libcodec2-1_3", Action.INSTALL, "1.3.0-1.1", "", "x86_64"),
+    ])))
+    kind, = _rows(window._tree.topLevelItem(0))
+    assert kind.text(0) == "To be installed (1)"
+
+
 def test_unticking_the_group_row_turns_the_update_button_off(window):
     _ready_to_update(window)
     assert window._btn_update.isEnabled()
